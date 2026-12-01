@@ -1,0 +1,31 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.w00t.argonium.mixin",
+  "plugin": "dev.w00t.argonium.W00tMixinPlugin",
+  "compatibilityLevel": "JAVA_25",
+  "mixins": [
+    "AbstractCraftingMenuAccessor",
+    "CraftingMenuRecipeCacheMixin",
+    "InventoryMenuRecipeCacheMixin",
+    "CrafterRecipeCacheSizeMixin",
+    "FurnaceNegativeRecipeCacheMixin",
+    "ItemEntityAccessor",
+    "ItemEntityOptMixin",
+    "DropPreMergeMixin",
+    "GroundedArrowOptMixin",
+    "EntityCollisionCapMixin",
+    "VillagerLobotomizerMixin",
+    "PathFailBackoffMixin",
+    "SpecialDatesCacheMixin",
+    "IdleSignTickerMixin",
+    "FallingBlockBurstLimiterMixin",
+    "FluidTickBurstLimiterMixin",
+    "LocalChunkSendPacerMixin",
+    "ProjectileTrackingRangeMixin",
+    "EnderPearlTeleportFxMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

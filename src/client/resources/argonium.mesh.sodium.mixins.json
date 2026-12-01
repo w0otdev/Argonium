@@ -1,0 +1,20 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "dev.w00t.argonium.mesh.sodium.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "plugin": "dev.w00t.argonium.mesh.sodium.mixin.ArgoniumMeshSodiumMixinPlugin",
+  "client": [
+    "RenderRegionManagerMixin",
+    "RenderRegionMixin",
+    "RenderSectionManagerMixin",
+    "RenderSectionManagerInvoker",
+    "ChunkRenderListAccessor",
+    "VKIndirectContextMixin",
+    "VulkanGpuBufferDirectMixin",
+    "ConfigLoaderFabricMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

@@ -1,0 +1,357 @@
+// Copyright (C) 2026 Ded811
+// SPDX-License-Identifier: LGPL-3.0-only
+#version 460
+//
+// Wave-6 occlusion REGION raster (EXT dialect): one mesh workgroup per
+// CPU-frustum-visible region draws its occupancy AABB as a watertight box
+// against the live phase-A terrain depth (test GEQUAL reversed-Z, depth
+// write OFF, color writes OFF); fragments that survive stamp the region's
+// dispatch slot visible for this frame. Derived from Nvidium by MCRcortex
+// (LGPL-3.0):
+//   misc/reference/nvidium/.../shaders/occlusion/region_raster/mesh.glsl
+//     (the 8-vert/12-tri cube emission with the PILUT index tables :19-37,
+//      the 0.1-block box inflation :13,57-58, the camera-inside-region
+//      forced-visible write :74-77)
+// Alphadium's copy is byte-identical here (checked 2026-08-09), so raw
+// Nvidium is the porting source for this file.
+//
+// EXT restructure (NVIDIUM-ARCHITECTURE.md §10 row 2): SetMeshOutputsEXT
+// once, uniformly, BEFORE output writes; the NV flat 36-entry index array
+// becomes the same 12 triangles as const uvec3s (triple j = flat[3j..3j+2]
+// of NV's PILUTA..E interleave — re-derived and face-checked: each cube
+// face appears as exactly 2 triangles, all 8 corners shared = watertight).
+//
+// CAMERA-INSIDE-BOX (the deliverable's "read how Nvidium handles it"):
+// Nvidium does NOT clamp boxes to the near plane at all — standard
+// primitive clipping handles boxes straddling it, and the one genuinely
+// lost case (camera INSIDE the box: every wall is behind the camera or
+// clipped away, zero fragments possible even though the region is
+// trivially visible) is handled on the WRITE side — thread 0 force-stamps
+// the region visible when the camera sits inside the inflated box
+// (region_raster/mesh.glsl:74-77). No NV-specific trick is involved; this
+// port keeps the scheme verbatim. The margins line up: the box is
+// inflated 0.1 blocks and vanilla's near plane is 0.05, so a camera close
+// enough to a wall for near-clipping to eat it is already INSIDE the
+// inflated box and force-stamped.
+//
+// DIVERGENCES from the original, each deliberate:
+//  - Region data comes from the per-frame OccRegions UBO (CPU-computed
+//    occupancy AABB — the same min/max-occupied-position box Nvidium's
+//    region record carries, RegionManager.java:95-126) instead of the GPU
+//    region record: ArgoniumMesh's CPU store already knows the occupancy, and
+//    this keeps the raster independent of the record buffers.
+//  - Visibility is a frame STAMP (uint == FrameStamp means visible this
+//    frame), not a 0/1 byte: no per-frame reset pass is needed (stale
+//    slots hold an old stamp and compare unequal), and every writer of a
+//    frame writes the identical value via atomicExchange — the
+//    mesh-vs-fragment same-address race Nvidium ships (pre-write 0/1 in
+//    the mesh, 1 in the fragment) is engineered out rather than assumed
+//    benign on non-NV hardware.
+//  - No region transform / originOffset (api0 is not ported).
+//  - cullMode NONE in the pipeline (Nvidium relies on host GL cull state;
+//    rasterizing both faces can only mark MORE visible — fail-open).
+
+#extension GL_EXT_mesh_shader : require
+
+// NEXT (c), 2026-09-15: the half-resolution occlusion depth. Defined 0 -
+// or undefined - this file preprocesses to its earlier text byte for byte,
+// which is what keeps every shipped raster row of tools/shader_parity.sh
+// byte-identical (the parity rule, GPU-VISIBILITY-CONTRACT.md 12.1).
+// Armed by TerrainOcclusion.PROPERTY_HALF_RES, default OFF.
+#ifndef ARGONIUM_MESH_OCC_HALFRES
+#define ARGONIUM_MESH_OCC_HALFRES 0
+#endif
+// The FLAT depth arm: the only arm whose superset holds BY CONSTRUCTION,
+// and therefore the only one a default flip could ever act on. The slope
+// depth bias measured beside it is a comparator only - its biased depth
+// can leave [0, 1], where Vulkan leaves z_f undefined without depth
+// clamping. See TerrainOcclusion.PROPERTY_HALF_RES_ARM. Only ever 1
+// together with ARGONIUM_MESH_OCC_HALFRES 1.
+#ifndef ARGONIUM_MESH_OCC_HALFRES_FLAT
+#define ARGONIUM_MESH_OCC_HALFRES_FLAT 0
+#endif
+
+layout(local_size_x = 8, local_size_y = 1, local_size_z = 1) in;
+layout(triangles, max_vertices = 8, max_primitives = 12) out;
+
+// The box index the fragment shader stamps with. Deliberately NOT
+// gl_PrimitiveID: reading that in a fragment shader declares SPIR-V
+// Capability Geometry, which needs a device feature vanilla does not
+// enable, so box.frag would fail to compile on any driver that enforces it
+// and occlusion would silently fall back. See box.frag for the full story.
+layout(location = 0) perprimitiveEXT out uint vBoxId[];
+
+// Per-frame occlusion region list (TerrainDrawer's occlusion path).
+// Standard mode (ARGONIUM_MESH_LISTS_SSBO == 0): ARGONIUM_MESH_OCC_REGIONS × 32 B =
+// 16 KiB = spec-min maxUniformBufferRange, out of vanilla's transient
+// memory — byte-identical to wave 6. Extended render distance
+// (ARGONIUM_MESH_LISTS_SSBO == 1, wave 10): an unsized read-only SSBO slice of
+// ArgoniumMeshFrameLists' host-visible ring (transient memory cannot mint
+// STORAGE usage — wave-3b finding); the vec4+uvec4 struct is 32 B under
+// std140 AND std430, so the CPU byte layout is identical either way.
+#if ARGONIUM_MESH_SODIUM
+// The Sodium host's list entry (D-023 stage 3): the terrain task stage
+// needs a 256-bit BFS mask per listed region for its VisMode-0 parity
+// draw, and a second array would cost it a fifth task-stage storage
+// buffer, so the entry is 64 B and this raster reads its first 32 B
+// through the same field names - origin and meta.x/y/z/w are unchanged.
+// SodiumGpuVisibilityLayout.LIST_ENTRY_BYTES / LIST_ORIGIN / LIST_META_*.
+struct OccRegion {
+    vec4 origin;   // xyz = region MIN corner in blocks, camera-relative
+    uvec4 meta;    // x = mid (ArgoniumMesh's dense region id), y = popcount
+                   // of the occupancy mask, z = occMin packed, w = occMax
+    uvec4 mask0;   // VisMode-0 BFS mask, never read here
+    uvec4 mask1;
+    uvec4 row0;    // SodiumGpuVisibilityLayout.LIST_ROW, never read here;
+    uvec4 row1;    // declared so the array stride is the entry's 128 bytes
+    uvec4 row2;
+    uvec4 row3;
+};
+#else
+struct OccRegion {
+    vec4 origin;   // xyz = region MIN corner in blocks, camera-relative
+    uvec4 meta;    // x = regionId, y = compacted section count,
+                   // z = occMin packed (x | y<<8 | z<<16, section-local),
+                   // w = occMax packed
+};
+#endif
+#if ARGONIUM_MESH_LISTS_SSBO
+layout(set = 0, binding = 0, std430) readonly buffer OccRegions {
+    OccRegion occRegions[];
+};
+#else
+layout(set = 0, binding = 0, std140) uniform OccRegions {
+    OccRegion occRegions[ARGONIUM_MESH_OCC_REGIONS];
+};
+#endif
+
+// ArgoniumMesh's per-frame scene UBO (wave-5 layout, shared slice with the
+// terrain pipelines — a 192-byte PREFIX of TerrainDrawer.uploadScene's
+// 208-byte layout; the tail vec4 is task/mesh-only cull thresholds).
+layout(set = 0, binding = 1, std140) uniform ArgoniumMeshScene {
+    mat4 ModelViewMat;
+    vec4 SceneMisc;
+    vec4 FrustumPlanes[6];
+    ivec4 CameraChunk;
+};
+
+// Vanilla's own Projection UBO slice — same matrix the terrain draws use,
+// so box depth and terrain depth come from IDENTICAL transforms.
+layout(set = 0, binding = 2, std140) uniform Projection {
+    mat4 ProjMat;
+};
+
+// Region visibility stamps, indexed by DISPATCH SLOT (this frame's list
+// position, Nvidium's frustum-list-slot indexing — study §5).
+layout(set = 0, binding = 3, std430) buffer StampOut {
+    uint stampOut[];
+};
+
+layout(push_constant) uniform OccPush {
+    uint FrameStamp;
+#if ARGONIUM_MESH_OCC_HALFRES
+    // k of the coverage inflation (the host's arm(): 2.8284 /
+    // min(halfW*|m00|, halfH*|m11|) - one WHOLE half-res pixel of
+    // clearance at the box's farthest corner, twice the 0.707 the
+    // argument needs).
+    float InflateK;
+    // The near-tip radius: zNear * sqrt(1 + 1/m00^2 + 1/m11^2) + slack.
+    float NearR;
+    // Test-only: the word index, in the stamp buffer THIS raster binds,
+    // of the forcedNear counter pair. 0 = off, and then no atomic runs
+    // and no buffer is a byte longer than the shipped one.
+    uint DiagBase;
+#endif
+};
+
+#if ARGONIUM_MESH_OCC_HALFRES
+// ---- NEXT (c): the half-resolution occlusion depth ----
+//
+// Near-plane force (plan revision 3, objection 1). A box that can lose a
+// VIEWPORT fragment to near clipping intersects the frustum's near tip,
+// and every point of the near tip lies within NearR of the camera (the
+// host's arm(): R = zNear * sqrt(1 + 1/m00^2 + 1/m11^2) + slack, zNear =
+// 0.05 from net.minecraft.client.Camera.PROJECTION_Z_NEAR). Coordinates
+// here are camera-relative, so the box widened by NearR containing the
+// ORIGIN is exactly the condition. It SUBSUMES the camera-inside test it
+// replaces (NearR >= 0), it is fail-open (forcing only ever adds a
+// stamp), and it never forces a box farther than NearR*sqrt(3) from the
+// camera - the hemisphere behind the camera is untouched, which the
+// withdrawn clip-space straddle test of plan revision 2 could not say.
+bool argonium_mesh_nearForced(vec3 lo, vec3 hi) {
+    return all(lessThanEqual(lo - NearR, vec3(0.0)))
+        && all(greaterThanEqual(hi + NearR, vec3(0.0)));
+}
+
+// The forced-box diagnostic (plan revision 4, objections 3/8): wide is
+// this arm's widened test on the INFLATED box, and the second test below
+// is the un-widened one on the UN-inflated box - exactly what the
+// full-res variant fires. 97_18 asserts the two counts are EQUAL, which
+// is the MEASURED form of the claim that the near force and the inflation
+// contributed nothing to the printed re-admission. A pose argument cannot
+// say that: the widened force also applies to the REGION box, whose
+// inflation is k * D_far of a 128x64x128-block occupancy AABB and reaches
+// ~1.83 blocks at the harness resolution - further than the one-block rule
+// plan revision 3 asserted. Entirely off - no atomic, no extra word
+// touched, no byte allocated - unless DiagBase is non-zero, which only
+// the test-only stamps readback ever makes it.
+void argonium_mesh_countForced(bool wide, vec3 rawLo, vec3 rawHi) {
+    if (DiagBase == 0u) {
+        return;
+    }
+    if (wide) {
+        atomicAdd(stampOut[DiagBase], 1u);
+    }
+    if (all(lessThanEqual(rawLo, vec3(0.0))) && all(greaterThanEqual(rawHi, vec3(0.0)))) {
+        atomicAdd(stampOut[DiagBase + 1u], 1u);
+    }
+}
+#endif
+#if ARGONIUM_MESH_OCC_HALFRES_FLAT
+// FLAT depth (plan revision 3 objection 7c; promoted to THE arm by
+// revision 4 objection 1). The whole box rasters at the depth of its
+// NEAREST corner - under reversed-Z the LARGEST NDC z over the eight
+// corners - so every fragment of it is at least as near as every point of
+// the box. That closes the BOX side of the superset (the min-of-window
+// downsample closes the terrain side) without a slope depth bias.
+//
+// WHY NOT THE BIAS. Vulkan ADDS the bias to the fragment's depth, and
+// fragops.adoc (Depth Clamping and Range Adjustment) says: if z_f is not
+// in the range [z_min, z_max], then z_f is undefined. depthClampEnable is
+// false (TerrainOcclusion.buildBoxPipeline) and vanilla's viewport range
+// is minDepth 0 / maxDepth 1, so a near-eye box's BIASED depth can exceed
+// 1.0 and what the driver then does is not a statement about this
+// construction. FLAT's depth provably never leaves [0, 1]: in the in-front
+// branch every corner satisfies 0 <= z_c <= w_c so zmax is in [0, 1], and
+// the KAPPA branch lands in [1 - KAPPA, 1].
+//
+// THE STRADDLERS. A box with any corner at or nearer than the near plane
+// (z_c > w_c: view depth < zNear, including behind the camera) has visible
+// points nearer than any of its in-front corners - a face grazing past the
+// camera - so a zmax over corners would UNDERESTIMATE them, and that is a
+// hole, not a re-admission. Such a box keeps its clipping EXACTLY
+// (z' - w = KAPPA * (z - w) has the sign of z - w, so the near crossing
+// z = w is preserved) and lands in [1 - KAPPA, 1]: it passes against
+// anything farther than zNear * (1 + KAPPA) = 0.0500008 blocks, and a
+// scene point nearer than that forces the box through the near force above
+// (whose slack covers KAPPA * R). No vertex with w = 0 ever survives the
+// near clip, so the perspective divide is never undefined.
+//
+// Cost: eight mat-vec per lane on the pre-multiplied matrix instead of
+// one. No shared memory, no barrier, no subgroup extension.
+const float OCC_FLAT_KAPPA = 1.0 / 65536.0;
+
+vec4 argonium_mesh_flatPosition(vec3 lo, vec3 hi, vec3 corner) {
+    mat4 mvp = ProjMat * ModelViewMat;
+    // Seed NEGATIVE, not 0.0 (plan revision 4, objection 5). With a 0.0
+    // seed a box whose every corner lies BEYOND the far plane - all in
+    // front by the z_c > w_c test, all with z_c < 0 - kept zmax = 0 and
+    // emitted z' = 0 at every vertex: ON the inclusive clip boundary
+    // 0 <= z_c <= w_c, so it rastered at depth 0.0 and GEQUAL-passed
+    // against every cleared sky texel. Fail-open, but it re-admitted the
+    // whole far-horizon row that full res clips away and polluted the
+    // printed re-admission exactly there. With -1.0 such a box gets
+    // z' = -w < 0 at every vertex and is clipped as at full res (a convex
+    // box's nearest point is a corner, so all-corners-beyond means
+    // all-beyond); a box with any in-range corner takes that corner's
+    // zmax >= 0 and is unaffected.
+    float zmax = -1.0;
+    bool nearOrBehind = false;
+    for (uint i = 0u; i < 8u; ++i) {
+        vec3 ci = vec3(((i & 1u) == 0u) ? lo.x : hi.x,
+                       ((i & 4u) == 0u) ? lo.y : hi.y,
+                       ((i & 2u) == 0u) ? lo.z : hi.z);
+        vec4 cc = mvp * vec4(ci, 1.0);
+        if (cc.z > cc.w) {
+            nearOrBehind = true;
+        } else {
+            zmax = max(zmax, cc.z / cc.w);
+        }
+    }
+    vec4 p = mvp * vec4(corner, 1.0);
+    p.z = nearOrBehind ? (1.0 - OCC_FLAT_KAPPA) * p.w + OCC_FLAT_KAPPA * p.z
+                       : zmax * p.w;
+    return p;
+}
+#endif
+
+// Nvidium's 0.1-block inflation (ADD_SIZE 0.1f/16 chunk units × 16).
+const float BOX_INFLATE = 0.1;
+
+// The 12 cube triangles, re-derived from NV's PILUTA..PILUTE flat array
+// (triangle j = flat[3j], flat[3j+1], flat[3j+2]). Corner v encodes
+// x = v&1, z = v&2, y = v&4 (low/high per bit) — the original's mapping.
+const uvec3 BOX_TRIS[12] = uvec3[12](
+    uvec3(0u, 1u, 2u), uvec3(1u, 3u, 2u),   // y = lo face
+    uvec3(0u, 2u, 6u), uvec3(6u, 4u, 0u),   // x = lo face
+    uvec3(0u, 4u, 5u), uvec3(5u, 1u, 0u),   // z = lo face
+    uvec3(1u, 5u, 7u), uvec3(7u, 3u, 1u),   // x = hi face
+    uvec3(4u, 6u, 7u), uvec3(7u, 5u, 4u),   // y = hi face
+    uvec3(2u, 7u, 6u), uvec3(2u, 3u, 7u)    // z = hi face
+);
+
+void main() {
+    uint slot = gl_WorkGroupID.x;   // draw count == list count, never out of range
+    OccRegion e = occRegions[slot];
+
+    uvec3 occMin = (e.meta.zzz >> uvec3(0u, 8u, 16u)) & uvec3(0xFFu);
+    uvec3 occMax = (e.meta.www >> uvec3(0u, 8u, 16u)) & uvec3(0xFFu);
+    vec3 lo = e.origin.xyz + vec3(occMin) * 16.0 - BOX_INFLATE;
+    vec3 hi = e.origin.xyz + (vec3(occMax) + 1.0) * 16.0 + BOX_INFLATE;
+#if ARGONIUM_MESH_OCC_HALFRES
+    // OCC_HALFRES_INFLATE: the coverage ingredient. A silhouette that
+    // covers a full-res sample p_i can miss the half-res pixel centre c,
+    // and the section whose only passing sample sat in that gap would be
+    // DROPPED, and at a static pose it would STAY dropped - the
+    // terrain-deleting class. Moving the box out by InflateK * D_far
+    // gives the farthest corner one WHOLE half-res pixel of clearance,
+    // twice the 0.707 the bound needs; it is paid as re-admission, never
+    // as a hole.
+    float dFar = length(max(abs(lo), abs(hi)));
+    float inflate = InflateK * dFar;
+    // The PRE-inflation box, kept only so argonium_mesh_countForced can
+    // report what the FULL-RES variant would have forced. Two registers.
+    vec3 rawLo = lo;
+    vec3 rawHi = hi;
+    lo -= inflate;
+    hi += inflate;
+#endif
+
+    // Uniform by construction (every invocation reads the same entry).
+    SetMeshOutputsEXT(8u, 12u);
+
+    uint t = gl_LocalInvocationIndex;
+    vec3 corner = vec3(
+            ((t & 1u) == 0u) ? lo.x : hi.x,
+            ((t & 4u) == 0u) ? lo.y : hi.y,
+            ((t & 2u) == 0u) ? lo.z : hi.z);
+#if ARGONIUM_MESH_OCC_HALFRES_FLAT
+    // OCC_HALFRES_FLATPOS
+    gl_MeshVerticesEXT[t].gl_Position = argonium_mesh_flatPosition(lo, hi, corner);
+#else
+    gl_MeshVerticesEXT[t].gl_Position = ProjMat * (ModelViewMat * vec4(corner, 1.0));
+#endif
+
+    gl_PrimitiveTriangleIndicesEXT[t] = BOX_TRIS[t];
+    vBoxId[t] = slot;
+    if (t < 4u) {
+        gl_PrimitiveTriangleIndicesEXT[8u + t] = BOX_TRIS[8u + t];
+        vBoxId[8u + t] = slot;
+    }
+
+    if (t == 0u) {
+        // Camera inside the inflated box (coords are camera-relative, so
+        // "inside" = the box contains the origin) → forced visible; same
+        // value as the fragment writes, so ordering is irrelevant.
+#if ARGONIUM_MESH_OCC_HALFRES
+        // OCC_HALFRES_NEARCLIP
+        bool nf = argonium_mesh_nearForced(lo, hi);
+        argonium_mesh_countForced(nf, rawLo, rawHi);
+        if (nf) {
+#else
+        if (all(lessThanEqual(lo, vec3(0.0))) && all(greaterThanEqual(hi, vec3(0.0)))) {
+#endif
+            atomicExchange(stampOut[slot], FrameStamp);
+        }
+    }
+}

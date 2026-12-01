@@ -1,0 +1,85 @@
+plugins {
+	id 'net.fabricmc.fabric-loom' version "${loom_version}"
+}
+
+version = project.mod_version
+group = project.maven_group
+
+base {
+	archivesName = 'argonium'
+}
+
+repositories {
+}
+
+loom {
+	splitEnvironmentSourceSets()
+
+	mods {
+		"argonium" {
+			sourceSet sourceSets.main
+			sourceSet sourceSets.client
+		}
+	}
+}
+
+dependencies {
+	minecraft "com.mojang:minecraft:${project.minecraft_version}"
+	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+
+	compileOnly files("../mods/modmenu-21.0.2.jar")
+	compileOnly files("../mods/BetterGrassify-1.8.8+fabric.26.3.jar")
+	compileOnly files("../mods/entityculling-fabric-1.12.2-mc26.3.jar")
+	compileOnly files("../mods/xaerominimap-fabric-26.3-26.6.2.jar")
+	compileOnly files("libs/xaerolib-fabric-26.3-1.8.5.jar")
+	compileOnly files("../mods/sodium-fabric-0.9.3+mc26.3.jar")
+}
+
+processResources {
+	def version = project.version
+	inputs.property "version", version
+
+	filesMatching("fabric.mod.json") {
+		expand "version": version
+	}
+}
+
+tasks.withType(JavaCompile).configureEach {
+	it.options.release = 25
+	it.options.encoding = "UTF-8"
+}
+
+java {
+	toolchain {
+		languageVersion = JavaLanguageVersion.of(25)
+	}
+}
+
+sourceSets {
+	test {
+		compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath + sourceSets.client.output + sourceSets.client.compileClasspath
+		runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath + sourceSets.client.output + sourceSets.client.runtimeClasspath
+	}
+}
+
+tasks.register('unitTest', JavaExec) {
+	dependsOn testClasses
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = 'dev.w00t.argonium.W00tUnitTest'
+}
+
+tasks.register('benchmark', JavaExec) {
+	dependsOn testClasses
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = 'dev.w00t.argonium.W00tBenchmark'
+	jvmArgs = ['-XX:+UseZGC', '-Xms512m', '-Xmx1g']
+}
+
+tasks.named('test') {
+	enabled = false
+}
+
+tasks.named('check') {
+	dependsOn 'unitTest'
+}

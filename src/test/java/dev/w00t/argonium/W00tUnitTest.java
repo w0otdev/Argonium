@@ -1,0 +1,699 @@
+package dev.w00t.argonium;
+
+import dev.w00t.argonium.mesh.ArgoniumMeshBuild;
+import dev.w00t.argonium.mesh.ArgoniumMeshSodiumVersion;
+import dev.w00t.argonium.client.util.AudioCullingHelper;
+import dev.w00t.argonium.client.util.BlockEntityRenderBudget;
+import dev.w00t.argonium.client.util.EntityRenderBudget;
+import dev.w00t.argonium.client.util.FogBoundsSanitizer;
+import dev.w00t.argonium.client.util.FontWidthCache;
+import dev.w00t.argonium.client.util.MinimapThrottleState;
+import dev.w00t.argonium.client.util.ModelQuadCuller;
+import dev.w00t.argonium.client.util.ModelQuadCuller.AxisDir;
+import dev.w00t.argonium.client.util.ModelQuadCuller.CuboidBox;
+import dev.w00t.argonium.client.util.RenderLightCache;
+import dev.w00t.argonium.client.util.WorldJoinWarmup;
+import dev.w00t.argonium.config.CompanionConfigTuner;
+import dev.w00t.argonium.config.W00tConfig;
+import dev.w00t.argonium.config.W00tProfile;
+import dev.w00t.argonium.util.ChunkBootPacer;
+import dev.w00t.argonium.util.ItemBurstPreMerger;
+import dev.w00t.argonium.util.PathFailTracker;
+import dev.w00t.argonium.util.ProjectileVisibility;
+import dev.w00t.argonium.util.SpecialDatesCache;
+import net.minecraft.network.chat.Style;
+import net.minecraft.util.FormattedCharSequence;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.MonthDay;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+
+public final class W00tUnitTest {
+    public static void main(String[] args) throws Exception {
+        testConfigAndProfileRoundTrip();
+        testModelQuadCuller();
+        testEntityRenderBudget();
+        testBlockEntityRenderBudget();
+        testFontWidthCache();
+        testMinimapThrottleState();
+        testSpecialDatesCache();
+        testPathFailTracker();
+        testItemBurstPreMerger();
+        testWorldJoinWarmup();
+        testCompanionConfigTuner();
+        testRenderLightCache();
+        testChunkBootPacer();
+        testFogBoundsSanitizer();
+        testProjectileVisibility();
+        testAudioCullingHelper();
+        testMeshShaderConfigAndSodiumVersion();
+        System.out.println("[Argonium] All 17 unit test suites PASSED.");
+    }
+
+    private static void testConfigAndProfileRoundTrip() throws Exception {
+        Path tmp = Files.createTempDirectory("argonium-test");
+        Path cfgPath = tmp.resolve("argonium.json");
+        W00tConfig cfg = new W00tConfig();
+        assertTrue(cfg.profile() == W00tProfile.BALANCED, "default preset is BALANCED");
+        assertTrue(cfg.setPreset("performance"), "setPreset(performance) works");
+        assertTrue(cfg.profile() == W00tProfile.PERFORMANCE, "preset changed to PERFORMANCE");
+        assertTrue(cfg.profile().maxGlobal == 64 && cfg.profile().hudRefreshHz == 45, "PERFORMANCE values active");
+        assertTrue(cfg.profile().beMaxCluster == 20 && cfg.profile().maxFluidTicksPerChunk == 160, "v1.1.0 preset fields active");
+        assertTrue(cfg.profile().itemSingleMeshDistSq == 64.0 && cfg.profile().animateTickIterations == 300, "v1.2.0 PERFORMANCE fields active");
+        assertTrue(W00tProfile.BALANCED.animateTickIterations == 450 && W00tProfile.ULTRA_SAFE.animateTickIterations == 667, "v1.2.0 preset parity");
+        assertTrue(W00tProfile.BALANCED.minimapRefreshHz == 30 && W00tProfile.PERFORMANCE.minimapRefreshHz == 20 && W00tProfile.ULTRA_SAFE.minimapRefreshHz == 60, "v1.3.0 minimap Hz");
+        assertTrue(W00tProfile.BALANCED.clientCulledMobTickInterval == 4 && W00tProfile.PERFORMANCE.clientCulledMobTickInterval == 6 && W00tProfile.ULTRA_SAFE.clientFarMobTickInterval == 1, "v1.3.0 client mob intervals");
+        assertTrue(W00tProfile.BALANCED.clientFarMobTickDistSq == 576.0 && W00tProfile.PERFORMANCE.clientFarMobTickDistSq == 324.0, "v1.3.0 client mob dist");
+        assertTrue(W00tProfile.BALANCED.uboInitCap == 512 && W00tProfile.PERFORMANCE.uboInitCap == 512 && W00tProfile.ULTRA_SAFE.uboInitCap == 512, "v1.3.1 preallocated UBO cap");
+
+        assertTrue(cfg.setCategory("audio", false), "setCategory(audio, false) works");
+        assertTrue(!cfg.isAudioCullingEnabled(), "audioOptimization disabled");
+        assertTrue(!cfg.setCategory("nonexistent", false), "unknown category rejected");
+
+        W00tConfig.saveToPath(cfg, cfgPath);
+        String json = Files.readString(cfgPath);
+        assertTrue(!json.contains("maxEntityCollisions"), "minimal config omits internal numeric constants");
+
+        W00tConfig loaded = W00tConfig.loadFromPath(cfgPath);
+        assertTrue(loaded.profile() == W00tProfile.PERFORMANCE, "preset round-trip");
+        assertTrue(!loaded.audioOptimization, "audioOptimization round-trip");
+        assertTrue(loaded.clientRendering && loaded.dynamicFps && loaded.serverOptimizations, "other toggles preserved");
+        assertTrue(loaded.isBlockEntityRenderOptEnabled() && loaded.isFontWidthCacheEnabled(), "client sub-toggles active");
+        assertTrue(loaded.isDropPreMergeEnabled() && loaded.isFluidBurstLimiterEnabled() && loaded.isPickupThrottleEnabled(),
+                "server v1.1.0 toggles active");
+
+        assertTrue(loaded.cyclePreset() == W00tProfile.ULTRA_SAFE, "cyclePreset -> ULTRA_SAFE");
+        assertTrue(loaded.profile().strictVanillaParity
+                        && !loaded.isHudCachingEnabled()
+                        && !loaded.isVillagerLobotomizerEnabled()
+                        && !loaded.isEntityRenderOptEnabled()
+                        && !loaded.isBlockEntityRenderOptEnabled()
+                        && !loaded.isAnimateTickOptEnabled()
+                        && !loaded.isClientMobTickLodEnabled(),
+                "ULTRA_SAFE disables visual/behavior-altering opts");
+        assertTrue(loaded.isVulkanUboEnabled()
+                        && loaded.isFontWidthCacheEnabled()
+                        && loaded.isParticleLightCacheEnabled()
+                        && loaded.isModelCullingEnabled()
+                        && loaded.isRecipeOptEnabled(),
+                "ULTRA_SAFE keeps zero-loss caches & culling enabled");
+        assertTrue(loaded.cyclePreset() == W00tProfile.BALANCED, "cyclePreset wraps -> BALANCED");
+
+        loaded.resetDefaults();
+        assertTrue(loaded.profile() == W00tProfile.BALANCED && loaded.audioOptimization, "resetDefaults restores defaults");
+        Files.deleteIfExists(cfgPath);
+        Files.deleteIfExists(tmp);
+    }
+
+    private static void testModelQuadCuller() {
+        Map<AxisDir, Boolean> fullOpaque = new EnumMap<>(AxisDir.class);
+        for (AxisDir d : AxisDir.values()) {
+            fullOpaque.put(d, Boolean.TRUE);
+        }
+        CuboidBox a = new CuboidBox(0, 0, 0, 0, 8, 16, 16, false, fullOpaque);
+        CuboidBox b = new CuboidBox(1, 8, 0, 0, 16, 16, 16, false, fullOpaque);
+        List<Map<AxisDir, Boolean>> res1 = ModelQuadCuller.cull(List.of(a, b), 256);
+        assertTrue(res1 != null, "adjacent opaque boxes should cull");
+        assertTrue(!res1.get(0).containsKey(AxisDir.EAST), "box A EAST culled");
+        assertTrue(!res1.get(1).containsKey(AxisDir.WEST), "box B WEST culled");
+        assertTrue(res1.get(0).size() == 5 && res1.get(1).size() == 5, "outer faces preserved");
+
+        CuboidBox flat = new CuboidBox(0, 0, 0, 0, 0, 16, 16, false, fullOpaque);
+        CuboidBox other = new CuboidBox(1, 10, 0, 0, 16, 16, 16, false, fullOpaque);
+        List<Map<AxisDir, Boolean>> res2 = ModelQuadCuller.cull(List.of(flat, other), 256);
+        assertTrue(res2 != null, "zero-area faces culled");
+        assertTrue(res2.get(0).containsKey(AxisDir.WEST) && res2.get(0).containsKey(AxisDir.EAST), "non-zero faces remain");
+        assertTrue(!res2.get(0).containsKey(AxisDir.UP) && !res2.get(0).containsKey(AxisDir.NORTH), "zero-area faces culled");
+
+        CuboidBox smallCover = new CuboidBox(1, 8, 0, 0, 16, 8, 16, false, fullOpaque);
+        List<Map<AxisDir, Boolean>> res3 = ModelQuadCuller.cull(List.of(a, smallCover), 256);
+        assertTrue(res3 != null, "smallCover WEST is covered by A EAST, but A EAST is NOT covered by smallCover");
+        assertTrue(res3.get(0) == null, "box A EAST preserved because only partially covered");
+        assertTrue(!res3.get(1).containsKey(AxisDir.WEST), "smallCover WEST culled because fully covered by A");
+
+        CuboidBox rotatedB = new CuboidBox(1, 8, 0, 0, 16, 16, 16, true, fullOpaque);
+        assertTrue(ModelQuadCuller.cull(List.of(a, rotatedB), 256) == null, "rotated element skipped");
+
+        Map<AxisDir, Boolean> translucent = new EnumMap<>(AxisDir.class);
+        for (AxisDir d : AxisDir.values()) {
+            translucent.put(d, Boolean.FALSE);
+        }
+        CuboidBox glassB = new CuboidBox(1, 8, 0, 0, 16, 16, 16, false, translucent);
+        List<Map<AxisDir, Boolean>> res5 = ModelQuadCuller.cull(List.of(a, glassB), 256);
+        assertTrue(res5 != null && res5.get(0) == null, "non-opaque face does not occlude opaque box A");
+        assertTrue(!res5.get(1).containsKey(AxisDir.WEST), "opaque box A still occludes touching face of glassB");
+
+        CuboidBox glassA = new CuboidBox(0, 0, 0, 0, 8, 16, 16, false, translucent);
+        assertTrue(ModelQuadCuller.cull(List.of(glassA, glassB), 256) == null, "two non-opaque boxes do not occlude each other");
+
+        List<CuboidBox> g256 = buildGrid(8, 8, 4, true, fullOpaque);
+        List<CuboidBox> g64 = buildGrid(4, 4, 4, false, fullOpaque);
+        List<CuboidBox> g16 = buildGrid(2, 2, 4, false, fullOpaque);
+        assertTrue(ModelQuadCuller.cull(g256, 256) == null, "256-box separated -> null");
+        assertTrue(countSurvivingFaces(g64, 256) == 96, "64-box 4x4x4 grid -> 96 outer faces");
+        assertTrue(ModelQuadCuller.cull(g256, 256) == null, "256-box separated after 64-box -> null (no pool leak)");
+        assertTrue(countSurvivingFaces(g16, 256) == 40, "16-box 2x2x4 grid -> 40 outer faces");
+    }
+
+    private static int countSurvivingFaces(List<CuboidBox> boxes, int maxElements) {
+        List<Map<AxisDir, Boolean>> res = ModelQuadCuller.cull(boxes, maxElements);
+        int sum = 0;
+        for (int i = 0; i < boxes.size(); i++) {
+            Map<AxisDir, Boolean> kept = (res != null) ? res.get(i) : null;
+            sum += (kept != null ? kept.size() : boxes.get(i).faceOpaque().size());
+        }
+        return sum;
+    }
+
+    private static List<CuboidBox> buildGrid(int nx, int ny, int nz, boolean separated, Map<AxisDir, Boolean> faces) {
+        float step = separated ? 4.0f : 2.0f;
+        List<CuboidBox> out = new ArrayList<>(nx * ny * nz);
+        int idx = 0;
+        for (int x = 0; x < nx; x++) {
+            for (int y = 0; y < ny; y++) {
+                for (int z = 0; z < nz; z++) {
+                    float mx = x * step;
+                    float my = y * step;
+                    float mz = z * step;
+                    out.add(new CuboidBox(idx++, mx, my, mz, mx + 2.0f, my + 2.0f, mz + 2.0f, false, faces));
+                }
+            }
+        }
+        return out;
+    }
+
+    private static void testEntityRenderBudget() {
+        EntityRenderBudget.beginFrame();
+        Object cow = new Object();
+        Object pig = new Object();
+
+        assertTrue(EntityRenderBudget.tryAcquire(cow, 0, 0, 0, 2, 3), "cluster 1");
+        assertTrue(EntityRenderBudget.tryAcquire(cow, 0, 0, 0, 2, 3), "cluster 2");
+        assertTrue(!EntityRenderBudget.tryAcquire(cow, 0, 0, 0, 2, 3), "cluster cap enforced");
+        assertTrue(EntityRenderBudget.tryAcquire(cow, 1, 0, 0, 2, 3), "other cluster allowed up to global");
+        assertTrue(!EntityRenderBudget.tryAcquire(cow, 1, 0, 0, 2, 3), "global cap enforced");
+        assertTrue(EntityRenderBudget.tryAcquire(pig, 0, 0, 0, 2, 3), "other entity type independent");
+
+        EntityRenderBudget.beginFrame();
+        assertTrue(EntityRenderBudget.tryAcquire(cow, 0, 0, 0, 2, 3), "reset on beginFrame");
+    }
+
+    private static void testBlockEntityRenderBudget() {
+        BlockEntityRenderBudget.beginFrame();
+        Object chest = new Object();
+        Object sign = new Object();
+
+        assertTrue(BlockEntityRenderBudget.tryAcquire(chest, 1, 4, 2, 2, 3), "BE cluster 1");
+        assertTrue(BlockEntityRenderBudget.tryAcquire(chest, 1, 4, 2, 2, 3), "BE cluster 2");
+        assertTrue(!BlockEntityRenderBudget.tryAcquire(chest, 1, 4, 2, 2, 3), "BE cluster cap enforced");
+        assertTrue(BlockEntityRenderBudget.tryAcquire(chest, 2, 4, 2, 2, 3), "BE other cluster up to global");
+        assertTrue(!BlockEntityRenderBudget.tryAcquire(chest, 2, 4, 2, 2, 3), "BE global cap enforced");
+        assertTrue(BlockEntityRenderBudget.tryAcquire(sign, 1, 4, 2, 2, 3), "BE other type independent");
+
+        BlockEntityRenderBudget.beginFrame();
+        assertTrue(BlockEntityRenderBudget.tryAcquire(chest, 1, 4, 2, 2, 3), "BE reset on beginFrame");
+    }
+
+    private static void testFontWidthCache() {
+        FontWidthCache cache = new FontWidthCache();
+        assertTrue(Float.isNaN(cache.get("Health: 20/20")), "miss before put");
+        cache.put("Health: 20/20", 68.5f);
+        assertTrue(cache.get("Health: 20/20") == 68.5f, "hit after put");
+
+        FormattedCharSequence seqA = FormattedCharSequence.forward("RLC SMP", Style.EMPTY);
+        FormattedCharSequence seqB = FormattedCharSequence.forward("RLC SMP", Style.EMPTY);
+        assertTrue(Float.isNaN(cache.getSequence(seqA)), "sequence miss before put");
+        cache.putSequence(seqA, 44.0f);
+        assertTrue(cache.getSequence(seqA) == 44.0f, "sequence hit by identity");
+        assertTrue(Float.isNaN(cache.getSequence(seqB)), "distinct sequence lambda misses");
+
+        String tooLong = "x".repeat(FontWidthCache.MAX_LEN + 1);
+        cache.put(tooLong, 999.0f);
+        assertTrue(Float.isNaN(cache.get(tooLong)), "strings longer than MAX_LEN skipped");
+
+        FontWidthCache.invalidateAll();
+        assertTrue(Float.isNaN(cache.get("Health: 20/20")), "invalidateAll clears String cache");
+        assertTrue(Float.isNaN(cache.getSequence(seqA)), "invalidateAll clears sequence cache");
+    }
+
+    private static void testMinimapThrottleState() {
+        long t0 = 1_000_000_000L;
+        MinimapThrottleState cold = new MinimapThrottleState();
+        assertTrue(!cold.shouldReuseTexture(false, 256, 256, t0, 30), "missing texture forces render");
+
+        MinimapThrottleState throttle = new MinimapThrottleState();
+        assertTrue(!throttle.shouldReuseTexture(true, 256, 256, t0 + 1_000_000L, 30), "first valid baseline render");
+        assertTrue(throttle.shouldReuseTexture(true, 256, 256, t0 + 10_000_000L, 30), "within 33.3ms reuses texture");
+        assertTrue(!throttle.shouldReuseTexture(true, 256, 256, t0 + 40_000_000L, 30), "after interval refreshes");
+        assertTrue(!throttle.shouldReuseTexture(true, 320, 320, t0 + 45_000_000L, 30), "resize forces render");
+        assertTrue(throttle.shouldReuseTexture(true, 320, 320, t0 + 50_000_000L, 30), "same new size reuses");
+
+        MinimapThrottleState.invalidateAll();
+        assertTrue(!throttle.shouldReuseTexture(true, 320, 320, t0 + 51_000_000L, 30), "invalidateAll forces refresh");
+    }
+
+    private static void testSpecialDatesCache() {
+        MonthDay cached = SpecialDatesCache.dayNow();
+        assertTrue(cached != null && cached.equals(MonthDay.now()), "SpecialDatesCache returns today");
+    }
+
+    private static void testPathFailTracker() {
+        PathFailTracker tracker = new PathFailTracker();
+        long targetA = 1001L;
+        long targetB = 2002L;
+
+        assertTrue(!tracker.shouldThrottle(targetA, 100L), "not throttled initially");
+        tracker.recordResult(targetA, 100L, false, 20);
+        assertTrue(tracker.shouldThrottle(targetA, 105L), "throttled within cooldown");
+        assertTrue(!tracker.shouldThrottle(targetB, 105L), "different target not throttled");
+        assertTrue(!tracker.shouldThrottle(targetA, 120L), "allowed at cooldown expiry");
+
+        tracker.recordResult(targetA, 120L, true, 20);
+        assertTrue(!tracker.shouldThrottle(targetA, 121L), "cleared on reachable");
+    }
+
+    private static void testItemBurstPreMerger() {
+        ItemBurstPreMerger<String> merger = new ItemBurstPreMerger<>();
+        long chunkA = ItemBurstPreMerger.packLevelChunkKey(123, 4, -5);
+        long chunkB = ItemBurstPreMerger.packLevelChunkKey(123, 5, -5);
+
+        assertTrue(merger.candidatesFor(chunkA, 100L).isEmpty(), "empty initially");
+        for (int i = 0; i < ItemBurstPreMerger.MAX_CANDIDATES_PER_CHUNK + 10; i++) {
+            merger.remember(chunkA, 100L, "drop-" + i);
+        }
+        assertTrue(merger.candidatesFor(chunkA, 100L).size() == ItemBurstPreMerger.MAX_CANDIDATES_PER_CHUNK,
+                "bounded by MAX_CANDIDATES_PER_CHUNK");
+        assertTrue(merger.candidatesFor(chunkB, 100L).isEmpty(), "chunks isolated");
+        assertTrue(merger.candidatesFor(chunkA, 101L).isEmpty(), "auto-clears on new gameTime");
+    }
+
+    private static void testWorldJoinWarmup() {
+        WorldJoinWarmup.onWorldDisconnect();
+        long t0 = 5_000_000_000L;
+        assertTrue(!WorldJoinWarmup.isWarmingUp(t0), "warmup inactive initially");
+
+        WorldJoinWarmup.onWorldJoin(t0);
+        assertTrue(WorldJoinWarmup.isWarmingUp(t0), "warmup active on world join");
+        assertTrue(WorldJoinWarmup.isWarmingUp(t0 + 2_000_000_000L), "warmup still active mid-window");
+        assertTrue(!WorldJoinWarmup.isWarmingUp(t0 + WorldJoinWarmup.WARMUP_DURATION_NS), "warmup expires after duration");
+
+        WorldJoinWarmup.onWorldJoin(t0);
+        WorldJoinWarmup.onWorldDisconnect();
+        assertTrue(!WorldJoinWarmup.isWarmingUp(t0 + 1_000_000L), "warmup cleared immediately on disconnect");
+    }
+
+    private static void testCompanionConfigTuner() throws Exception {
+        var b16 = CompanionConfigTuner.computeBudget(16, W00tProfile.BALANCED);
+        assertTrue(b16.sodiumThreads() == 6 && b16.c2meParallelism() == 6, "16-thread CPU allocates 6+6 workers");
+        assertTrue(b16.c2meMaxConcurrentLoads() == 24 && b16.c2meChunkSendPct() == 200 && b16.xaeroMapWritingDistance() == 6,
+                "BALANCED companion thresholds");
+
+        var b8 = CompanionConfigTuner.computeBudget(8, W00tProfile.PERFORMANCE);
+        assertTrue(b8.sodiumThreads() == 3 && b8.c2meParallelism() == 2, "8-thread CPU allocates 3+2 workers");
+        assertTrue(b8.c2meMaxConcurrentLoads() == 16 && b8.c2meChunkSendPct() == 200 && b8.xaeroMapWritingDistance() == 4,
+                "PERFORMANCE companion thresholds");
+        assertTrue(b16.particleMaxPerSheet() == 4096 && b8.particleMaxPerSheet() == 2048
+                && b8.nexoraDisableWorldScans() && b8.nexoraReduceParticleCaps(),
+                "MoreCulling / ParticleCore / Nexora thresholds");
+
+        Path dir = Files.createTempDirectory("argonium-tuner-test");
+        Files.writeString(dir.resolve("sodium-options.json"), """
+                {
+                  "performance": {
+                    "chunk_builder_threads": 0,
+                    "chunk_build_defer_mode": "ONE_FRAME",
+                    "use_block_face_culling": false,
+                    "use_fog_occlusion": false,
+                    "use_entity_culling": false,
+                    "animate_only_visible_textures": false
+                  }
+                }
+                """);
+        Files.writeString(dir.resolve("c2me.toml"), """
+                # header comment
+                globalExecutorParallelism = "default"
+
+                [fixes]
+                \t[clientSideConfig.modifyMaxVDConfig]
+                \t\tenableExtRenderDistanceProtocol = "default"
+
+                [noTickViewDistance]
+                \tmaxConcurrentChunkLoads = "default"
+                \tenableExtRenderDistanceProtocol = "default"
+                \tchunkSendingSpeedMultiplierPercentage = "default"
+                """);
+        Files.writeString(dir.resolve("modernfix-mixins.properties"), """
+                # comment stays
+                mixin.perf.clear_mixin_classinfo=true
+                mixin.perf.deduplicate_location=false
+                """);
+        Files.writeString(dir.resolve("xaeroworldmap.txt"), "lighting:true\nmapWritingDistance:-1\n");
+        Files.writeString(dir.resolve("xaeroplus.txt"), "[XP] Minimap FPS Limit:60.0\n[XP] Minimap FPS Limiter:false\n[XP] Fast Zip Writes:false\n");
+        Files.writeString(dir.resolve("immediatelyfast.json"), """
+                {
+                  "enhanced_batching": false,
+                  "font_atlas_resizing": false,
+                  "skip_text_translucency_sorting": false,
+                  "fast_text_lookup": false,
+                  "avoid_redundant_framebuffer_switching": false,
+                  "batch_animated_item_updates": false
+                }
+                """);
+        Files.writeString(dir.resolve("entityculling.json"), """
+                {
+                  "tickCulling": false,
+                  "blockEntityFrustumCulling": false,
+                  "tracingDistance": 128,
+                  "sleepDelay": 5
+                }
+                """);
+        Files.writeString(dir.resolve("moreculling.toml"), """
+                # MoreCulling config
+                leavesCullingMode = "DEFAULT"
+                leavesCullingAmount = 2
+                signTextCulling = false
+                rainCulling = false
+                useBlockStateCulling = false
+                itemFrameMapCulling = false
+                useItemFrameLOD = false
+                paintingCulling = false
+
+                [modCompatibility]
+                minecraft = true
+                """);
+        Files.writeString(dir.resolve("particle_core_config.toml"), """
+                version = 1
+                maxParticlesPerSheet = 16384
+                particleRenderDistanceMultiplier = 1.0
+                cullingBehavior = "BOUNDING_BOX"
+                reduceAllChance = 0.0
+                """);
+        Files.writeString(dir.resolve("nexora-performance.json"), """
+                {
+                  "disableWorldScans": false,
+                  "reduceParticleCaps": false
+                }
+                """);
+        Files.createDirectories(dir.resolve("spark"));
+        Files.writeString(dir.resolve("spark").resolve("config.json"), """
+                {
+                  "backgroundProfiler": true
+                }
+                """);
+
+        var skipped = CompanionConfigTuner.tuneAll(dir, W00tProfile.BALANCED, 16, id -> false);
+        assertTrue(skipped.modsScanned() == 0 && skipped.filesChanged() == 0 && skipped.keysChanged() == 0,
+                "unloaded mods skipped completely");
+        assertTrue(!Files.exists(dir.resolve("sodium-options.json.w00t.bak")), "no backup created when untouched");
+
+        var first = CompanionConfigTuner.tuneAll(dir, W00tProfile.BALANCED, 16, id -> !"entityculling".equals(id));
+        assertTrue(first.modsScanned() == 10 && first.filesChanged() == 10 && first.keysChanged() > 25,
+                "10 enabled companion configs tuned");
+        assertTrue(Files.readString(dir.resolve("sodium-options.json")).contains("\"chunk_builder_threads\": 6"),
+                "sodium threads updated");
+        String c2meAfter = Files.readString(dir.resolve("c2me.toml"));
+        assertTrue(c2meAfter.contains("# header comment")
+                && c2meAfter.contains("globalExecutorParallelism = 6")
+                && c2meAfter.contains("enableExtRenderDistanceProtocol = false")
+                && c2meAfter.contains("maxConcurrentChunkLoads = 24")
+                && c2meAfter.contains("chunkSendingSpeedMultiplierPercentage = 200"),
+                "c2me comments preserved & sections updated");
+        String mfAfter = Files.readString(dir.resolve("modernfix-mixins.properties"));
+        assertTrue(mfAfter.contains("# comment stays")
+                && mfAfter.contains("mixin.perf.clear_mixin_classinfo=false")
+                && mfAfter.contains("mixin.perf.deduplicate_location=true")
+                && mfAfter.contains("mixin.perf.remove_biome_temperature_cache=false"),
+                "modernfix updated with lithium compat rule");
+        assertTrue(Files.readString(dir.resolve("xaeroworldmap.txt")).contains("mapWritingDistance:6"),
+                "xaeroworldmap writing distance capped");
+        String xpAfter = Files.readString(dir.resolve("xaeroplus.txt"));
+        assertTrue(xpAfter.contains("[XP] Minimap FPS Limiter:true")
+                && xpAfter.contains("[XP] Minimap FPS Limit:30.0")
+                && xpAfter.contains("[XP] Fast Zip Writes:true"),
+                "xaeroplus keys updated");
+        String mcAfter = Files.readString(dir.resolve("moreculling.toml"));
+        assertTrue(mcAfter.contains("# MoreCulling config")
+                && mcAfter.contains("leavesCullingMode = \"DEPTH\"")
+                && mcAfter.contains("leavesCullingAmount = 1")
+                && mcAfter.contains("rainCulling = true"),
+                "moreculling comments preserved & keys updated");
+        String pcAfter = Files.readString(dir.resolve("particle_core_config.toml"));
+        assertTrue(pcAfter.contains("maxParticlesPerSheet = 4096")
+                && pcAfter.contains("particleRenderDistanceMultiplier = 0.7")
+                && pcAfter.contains("cullingBehavior = \"AGGRESSIVE\""),
+                "particle_core updated");
+        assertTrue(Files.readString(dir.resolve("nexora-performance.json")).contains("\"disableWorldScans\": true"),
+                "nexora world scans disabled");
+        assertTrue(Files.readString(dir.resolve("entityculling.json")).contains("\"tracingDistance\": 128"),
+                "entityculling skipped when mod not loaded");
+        assertTrue(Files.exists(dir.resolve("sodium-options.json.w00t.bak"))
+                && Files.exists(dir.resolve("c2me.toml.w00t.bak"))
+                && Files.exists(dir.resolve("moreculling.toml.w00t.bak")),
+                ".w00t.bak backups created");
+
+        var second = CompanionConfigTuner.tuneAll(dir, W00tProfile.BALANCED, 16, id -> !"entityculling".equals(id));
+        assertTrue(second.filesChanged() == 0 && second.keysChanged() == 0, "second tune pass is idempotent");
+
+        var third = CompanionConfigTuner.tuneAll(dir, W00tProfile.BALANCED, 16, id -> true);
+        assertTrue(third.modsScanned() == 11 && third.filesChanged() == 1 && third.keysChanged() == 4,
+                "entityculling tuned cleanly when enabled");
+        assertTrue(Files.readString(dir.resolve("spark").resolve("config.json")).contains("\"backgroundProfiler\": false"),
+                "spark backgroundProfiler disabled");
+
+        Path gameDir = Files.createTempDirectory("argonium-gamedir-test");
+        Path subConfigDir = Files.createDirectories(gameDir.resolve("config"));
+        Path optionsFile = gameDir.resolve("options.txt");
+        Files.writeString(optionsFile, "mipmapLevels:0\ntextureFiltering:2\nfov:0.0\n");
+        var optTuned = CompanionConfigTuner.tuneAll(subConfigDir, W00tProfile.PERFORMANCE, 16, id -> false);
+        assertTrue(optTuned.modsScanned() == 1 && optTuned.filesChanged() == 1 && optTuned.keysChanged() == 1,
+                "options.txt auto-tuned cleanly");
+        assertTrue(Files.readString(optionsFile).contains("textureFiltering:0"), "textureFiltering set to 0 when mipmapLevels:0");
+        assertTrue(Files.exists(gameDir.resolve("options.txt.w00t.bak")), "options.txt.w00t.bak created");
+
+        Files.writeString(optionsFile, "mipmapLevels:4\ntextureFiltering:2\n");
+        var optMipmap = CompanionConfigTuner.tuneAll(subConfigDir, W00tProfile.PERFORMANCE, 16, id -> false);
+        assertTrue(optMipmap.filesChanged() == 0 && Files.readString(optionsFile).contains("textureFiltering:2"),
+                "textureFiltering untouched when mipmapLevels > 0");
+
+        var perfRun = CompanionConfigTuner.tuneAll(dir, W00tProfile.PERFORMANCE, 16, id -> true);
+        assertTrue(perfRun.filesChanged() >= 4, "PERFORMANCE tunes stricter visual limits");
+        var parityRun = CompanionConfigTuner.tuneAll(dir, W00tProfile.ULTRA_SAFE, 16, id -> true);
+        assertTrue(parityRun.filesChanged() >= 4, "ULTRA_SAFE restores vanilla visual settings");
+        assertTrue(Files.readString(dir.resolve("moreculling.toml")).contains("leavesCullingMode = \"DEFAULT\""),
+                "ULTRA_SAFE restores DEFAULT leaves");
+        String pcParity = Files.readString(dir.resolve("particle_core_config.toml"));
+        assertTrue(pcParity.contains("maxParticlesPerSheet = 16384")
+                        && pcParity.contains("particleRenderDistanceMultiplier = 1.0")
+                        && pcParity.contains("reduceAllChance = 0.0"),
+                "ULTRA_SAFE restores full vanilla particle sheet & distance");
+        String nexParity = Files.readString(dir.resolve("nexora-performance.json"));
+        assertTrue(nexParity.contains("\"disableWorldScans\": false")
+                        && nexParity.contains("\"reduceParticleCaps\": false"),
+                "ULTRA_SAFE restores full Nexora effects");
+        assertTrue(Files.readString(dir.resolve("xaeroworldmap.txt")).contains("mapWritingDistance:-1"),
+                "ULTRA_SAFE restores full world map writing distance");
+        String c2meParity = Files.readString(dir.resolve("c2me.toml"));
+        assertTrue(c2meParity.contains("maxConcurrentChunkLoads = 32")
+                        && c2meParity.contains("chunkSendingSpeedMultiplierPercentage = 250"),
+                "ULTRA_SAFE raises chunk throughput limits");
+
+        Path ecWlDir = Files.createTempDirectory("argonium-ecwl-test");
+        Files.writeString(ecWlDir.resolve("entityculling.json"), """
+                {
+                  "tickCulling": true,
+                  "blockEntityFrustumCulling": true,
+                  "tracingDistance": 64,
+                  "sleepDelay": 10,
+                  "tickCullingWhitelist": [
+                    "minecraft:firework_rocket"
+                  ]
+                }
+                """);
+        var ecWl1 = CompanionConfigTuner.tuneAll(ecWlDir, W00tProfile.ULTRA_SAFE, 16, "entityculling"::equals);
+        assertTrue(ecWl1.filesChanged() == 1 && ecWl1.keysChanged() > 0, "projectile tickCullingWhitelist populated");
+        String ecWlJson = Files.readString(ecWlDir.resolve("entityculling.json"));
+        assertTrue(ecWlJson.contains("minecraft:ender_pearl") && ecWlJson.contains("minecraft:arrow"),
+                "ender_pearl and arrow added to tickCullingWhitelist");
+        var ecWl2 = CompanionConfigTuner.tuneAll(ecWlDir, W00tProfile.ULTRA_SAFE, 16, "entityculling"::equals);
+        assertTrue(ecWl2.filesChanged() == 0 && ecWl2.keysChanged() == 0,
+                "projectile tickCullingWhitelist tuning is idempotent");
+    }
+
+    private static void testChunkBootPacer() {
+        assertTrue(ChunkBootPacer.localBatchCap(0) == ChunkBootPacer.LOCAL_WARMUP_BATCH_CAP,
+                "initial local batch cap uses warmup cap");
+        assertTrue(ChunkBootPacer.localBatchCap(ChunkBootPacer.LOCAL_WARMUP_BATCHES) == ChunkBootPacer.LOCAL_STEADY_BATCH_CAP,
+                "steady local batch cap increases after warmup batches");
+        assertTrue(!ChunkBootPacer.shouldIgnoreWarmupSample(false, 10, 50_000_000L),
+                "post-warmup spike sample is accepted");
+        assertTrue(!ChunkBootPacer.shouldIgnoreWarmupSample(true, 10, 10_000_000L),
+                "fast warmup batch is accepted");
+        assertTrue(ChunkBootPacer.shouldIgnoreWarmupSample(true, 10, 30_000_000L),
+                "boot-lagged warmup sample is ignored");
+        assertTrue(ChunkBootPacer.effectiveDesiredChunks(2.5f, true) == ChunkBootPacer.WARMUP_MIN_DESIRED_CHUNKS_PER_TICK,
+                "warmup floors desired chunks per tick");
+        assertTrue(ChunkBootPacer.effectiveDesiredChunks(2.5f, false) == 2.5f,
+                "post-warmup uses raw desired chunks");
+    }
+
+    private static void testRenderLightCache() {
+        RenderLightCache.clearAll();
+        long posA = 123456L;
+        int ent1Calm = RenderLightCache.packEntityKey(42, false);
+        int ent1Fire = RenderLightCache.packEntityKey(42, true);
+        assertTrue(ent1Calm != ent1Fire, "entity key separates fire state");
+
+        assertTrue(RenderLightCache.getBlockEntityLight(1, 100L, posA) == Integer.MIN_VALUE, "BE miss initially");
+        RenderLightCache.putBlockEntityLight(posA, 0x00F000F0);
+        assertTrue(RenderLightCache.getBlockEntityLight(1, 100L, posA) == 0x00F000F0, "BE hit within same tick");
+
+        assertTrue(RenderLightCache.getEntityLight(1, 100L, ent1Calm) == Integer.MIN_VALUE, "entity miss initially");
+        RenderLightCache.putEntityLight(ent1Calm, 0x00F000E0);
+        assertTrue(RenderLightCache.getEntityLight(1, 100L, ent1Calm) == 0x00F000E0, "entity hit within same tick");
+        assertTrue(RenderLightCache.getEntityLight(1, 100L, ent1Fire) == Integer.MIN_VALUE, "onFire key isolated");
+
+        assertTrue(RenderLightCache.getBlockEntityLight(1, 101L, posA) == Integer.MIN_VALUE, "BE cache resets on next tick");
+        assertTrue(RenderLightCache.getEntityLight(1, 101L, ent1Calm) == Integer.MIN_VALUE, "entity cache resets on next tick");
+
+        RenderLightCache.putBlockEntityLight(posA, 0x00C000B0);
+        assertTrue(RenderLightCache.getBlockEntityLight(2, 101L, posA) == Integer.MIN_VALUE, "cache resets on dimension change");
+
+        RenderLightCache.putEntityLight(ent1Calm, 0x00A00090);
+        RenderLightCache.clearAll();
+        assertTrue(RenderLightCache.getEntityLight(2, 101L, ent1Calm) == Integer.MIN_VALUE, "clearAll flushes cache");
+    }
+
+    private static void testFogBoundsSanitizer() {
+        float[] simpleEnv = new float[]{1.0E14f, 1.0E13f};
+        assertTrue(FogBoundsSanitizer.sanitizePair(simpleEnv, false), "SimpleFog extreme env bounds sanitized");
+        assertTrue(simpleEnv[0] == FogBoundsSanitizer.MAX_SAFE_DISTANCE
+                && simpleEnv[1] == FogBoundsSanitizer.NO_FOG_END,
+                "extreme inverted env bounds clamped safely");
+
+        float[] simpleRd = new float[]{100_000.0f, 192.0f};
+        assertTrue(FogBoundsSanitizer.sanitizePair(simpleRd, true), "SimpleFog inverted renderDistance sanitized");
+        assertTrue(simpleRd[0] == 100_000.0f && simpleRd[1] == 110_000.0f,
+                "inverted renderDistance end raised above start");
+
+        float[] planarStrip = new float[]{2_097_312.0f, 2_097_312.0f};
+        assertTrue(FogBoundsSanitizer.decodeSodiumExtraOffset(planarStrip[0], planarStrip[1]) == 2_097_152.0f,
+                "Sodium Extra PLANAR band detected");
+        assertTrue(FogBoundsSanitizer.sanitizePair(planarStrip, true), "PLANAR encoding stripped when conflicting");
+        assertTrue(planarStrip[0] == 160.0f && planarStrip[1] == 168.0f,
+                "stripped PLANAR start/end decoded and separated cleanly");
+
+        float[] planarKeep = new float[]{2_097_312.0f, 2_097_312.0f};
+        assertTrue(FogBoundsSanitizer.sanitizePair(planarKeep, false), "PLANAR equal bounds separated while encoded");
+        assertTrue(planarKeep[0] == 2_097_312.0f && planarKeep[1] == 2_097_320.0f,
+                "PLANAR band preserved when not stripping");
+
+        float[] vanilla = new float[]{172.8f, 192.0f};
+        assertTrue(!FogBoundsSanitizer.sanitizePair(vanilla, true), "valid vanilla fog untouched");
+        assertTrue(vanilla[0] == 172.8f && vanilla[1] == 192.0f, "valid vanilla values unchanged");
+
+        float[] nanPair = new float[]{Float.NaN, Float.POSITIVE_INFINITY};
+        assertTrue(FogBoundsSanitizer.sanitizePair(nanPair, true), "non-finite fog sanitized");
+        assertTrue(nanPair[0] == FogBoundsSanitizer.MAX_SAFE_DISTANCE
+                && nanPair[1] == FogBoundsSanitizer.NO_FOG_END,
+                "non-finite fog clamped to safe no-fog bounds");
+
+        assertTrue(FogBoundsSanitizer.sanitizeEndBound(Float.NaN, 192.0f) == 192.0f, "NaN end uses fallback");
+        assertTrue(FogBoundsSanitizer.sanitizeEndBound(1.0E18f, 192.0f) == FogBoundsSanitizer.MAX_SAFE_DISTANCE,
+                "extreme end clamped");
+        assertTrue(FogBoundsSanitizer.sanitizeEndBound(-10.0f, 192.0f) == 0.0f, "negative end clamped to 0");
+    }
+
+    private static void testProjectileVisibility() {
+        assertTrue(ProjectileVisibility.effectiveProjectileTrackingRange(32, 64) == 160,
+                "low entityDistanceScaling (0.5 -> 32) boosted to 160 blocks");
+        assertTrue(ProjectileVisibility.effectiveProjectileTrackingRange(64, 64) == 160,
+                "vanilla 64-block projectile tracking boosted to 160 blocks");
+        assertTrue(ProjectileVisibility.effectiveProjectileTrackingRange(200, 128) == 200,
+                "higher scaled range preserved");
+        assertTrue(ProjectileVisibility.effectiveProjectileTrackingRange(96, 192) == 192,
+                "higher base range preserved");
+
+        assertTrue(!ProjectileVisibility.shouldExtendProjectileRender(true, 1, 4.0),
+                "throwable close-to-camera hide preserved on tick < 2");
+        assertTrue(ProjectileVisibility.shouldExtendProjectileRender(true, 2, 4.0),
+                "throwable renders normally once tickCount >= 2");
+        assertTrue(ProjectileVisibility.shouldExtendProjectileRender(false, 0, 4.0),
+                "non-throwable projectile not hidden at close distance");
+        assertTrue(ProjectileVisibility.shouldExtendProjectileRender(true, 20, 100.0 * 100.0),
+                "projectile renders at 100 blocks");
+        assertTrue(!ProjectileVisibility.shouldExtendProjectileRender(true, 20, 170.0 * 170.0),
+                "projectile beyond 160-block render floor not forced");
+    }
+
+    private static void testAudioCullingHelper() {
+        assertTrue(AudioCullingHelper.isProtectedSoundPath("entity.player.teleport"),
+                "player teleport sound protected");
+        assertTrue(AudioCullingHelper.isProtectedSoundPath("item.chorus_fruit.teleport"),
+                "chorus fruit teleport sound protected");
+        assertTrue(!AudioCullingHelper.isProtectedSoundPath("entity.zombie.ambient"),
+                "ordinary distant mob sound not exempt");
+
+        // Post-teleport same-tick scenario: listener still at origin (0,64,0), player & sound at (48,64,0), range 16
+        assertTrue(!AudioCullingHelper.shouldCullByDistance(
+                        48.0, 64.0, 0.0,
+                        0.0, 64.0, 0.0,
+                        true, 48.0, 65.62, 0.0,
+                        16.0f),
+                "sound at teleport destination kept even when OpenAL listener is still at pre-teleport origin");
+
+        // Truly distant sound far from both listener and player
+        assertTrue(AudioCullingHelper.shouldCullByDistance(
+                        120.0, 64.0, 0.0,
+                        0.0, 64.0, 0.0,
+                        true, 48.0, 65.62, 0.0,
+                        16.0f),
+                "sound out of range of both listener and player is culled");
+
+        // Sound near listener (e.g. freecam / normal case)
+        assertTrue(!AudioCullingHelper.shouldCullByDistance(
+                        10.0, 64.0, 0.0,
+                        0.0, 64.0, 0.0,
+                        true, 50.0, 65.62, 0.0,
+                        16.0f),
+                "sound near camera listener is kept");
+    }
+
+    private static void testMeshShaderConfigAndSodiumVersion() throws Exception {
+        Path tmp = Files.createTempDirectory("argonium-mesh-test");
+        Path cfgPath = tmp.resolve("argonium.json");
+        W00tConfig cfg = new W00tConfig();
+        assertTrue(cfg.meshShaderTerrain && cfg.isMeshShaderTerrainEnabled(), "meshShaderTerrain defaults to true");
+
+        assertTrue(cfg.setCategory("mesh", false), "setCategory(mesh, false) works");
+        assertTrue(!cfg.isMeshShaderTerrainEnabled(), "meshShaderTerrain disabled");
+
+        W00tConfig.saveToPath(cfg, cfgPath);
+        W00tConfig loaded = W00tConfig.loadFromPath(cfgPath);
+        assertTrue(!loaded.meshShaderTerrain && !loaded.isMeshShaderTerrainEnabled(), "meshShaderTerrain round-trip");
+
+        assertTrue(loaded.setCategory("mesh", true), "setCategory(mesh, true) works");
+        assertTrue(loaded.setPreset("ultra_safe"), "ULTRA_SAFE preset set");
+        assertTrue(loaded.isMeshShaderTerrainEnabled(), "ULTRA_SAFE keeps zero-loss mesh shader terrain enabled");
+
+        loaded.resetDefaults();
+        assertTrue(loaded.meshShaderTerrain && loaded.isMeshShaderTerrainEnabled(), "resetDefaults restores meshShaderTerrain");
+        Files.deleteIfExists(cfgPath);
+        Files.deleteIfExists(tmp);
+
+        assertTrue("26.3".equals(ArgoniumMeshBuild.MINECRAFT_TARGET), "ArgoniumMeshBuild target is 26.3");
+        assertTrue("0.9.3+mc26.3".equals(ArgoniumMeshSodiumVersion.BUILT_AGAINST), "built against Sodium 0.9.3+mc26.3");
+        assertTrue(ArgoniumMeshSodiumVersion.matches("0.9.3+mc26.3"), "Sodium 0.9.3+mc26.3 matches");
+        assertTrue(ArgoniumMeshSodiumVersion.matches("0.9.2+mc26.3"), "Sodium 0.9.2+mc26.3 also matches");
+        assertTrue(!ArgoniumMeshSodiumVersion.matches("0.9.4+mc26.3"), "Sodium 0.9.4+mc26.3 rejected");
+    }
+
+    private static void assertTrue(boolean cond, String msg) {
+        if (!cond) {
+            throw new AssertionError("Test failed: " + msg);
+        }
+    }
+}

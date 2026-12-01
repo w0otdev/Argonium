@@ -1,0 +1,508 @@
+/*
+ * Copyright (C) 2026 Ded811
+ * SPDX-License-Identifier: LGPL-3.0-only
+ */
+package dev.w00t.argonium.mesh.mixin;
+
+import dev.w00t.argonium.mesh.ArgoniumMeshLog;
+import dev.w00t.argonium.mesh.compat.McCompat;
+import dev.w00t.argonium.mesh.ArgoniumMeshBenchRecorder;
+import dev.w00t.argonium.mesh.ArgoniumMeshConfig;
+import dev.w00t.argonium.mesh.ArgoniumMeshCpuStages;
+import dev.w00t.argonium.mesh.ArgoniumMeshGate;
+import dev.w00t.argonium.mesh.ArgoniumMeshProofRun;
+import dev.w00t.argonium.mesh.terrain.host.TerrainResidency;
+import dev.w00t.argonium.mesh.vk.ArgoniumMeshProjectionCapture;
+import dev.w00t.argonium.mesh.vk.ArgoniumMeshTerrainPump;
+import dev.w00t.argonium.mesh.vk.TerrainDrawer;
+import com.mojang.blaze3d.resource.ResourceHandle;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
+
+
+import net.minecraft.client.Camera;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.Options;
+import net.minecraft.client.color.block.BlockColors;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+import net.minecraft.client.renderer.chunk.ChunkSectionsToRender;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.state.level.LevelRenderState;
+import net.minecraft.client.renderer.texture.TextureAtlas;
+
+import org.joml.Matrix4fc;
+
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+
+/**
+ * Frame-path hooks on {@link LevelRenderer}: the geometry-invalidation
+ * notice and the per-frame state capture the terrain drawer needs.
+ *
+ * <p><b>The wave-2 hello-meshlet hook USED to live here</b>, injected into
+ * the synthetic {@code LevelRenderer.lambda$addMainPass$0} after the first
+ * {@code renderGroup} call. It moved to
+ * {@code ChunkSectionsToRenderMixin} — the recon's own documented
+ * fallback, quoted below — because a synthetic lambda descriptor is the
+ * most fragile anchor in the codebase: it is generated, unnamed in source,
+ * and it renames whenever anything above it in the method changes. That is
+ * not hypothetical. NeoForge 26.2 adds a {@code Matrix4fc} parameter to
+ * {@code addMainPass} for its own render event, the lambda's descriptor
+ * changes with it, and the old one does not exist at all; with
+ * {@code defaultRequire = 1} that is a hard startup crash rather than a
+ * degraded frame. The replacement anchor is a real named method on a class
+ * NeoForge does not patch, so it holds on both loaders.</p>
+ *
+ * <p>The 26.2 era is unobfuscated and loom applies no remap, so the
+ * synthetic name in dev IS the shipped name; {@code defaultRequire = 1}
+ * (mixin config) makes any future rename a loud apply-failure instead of a
+ * silent no-draw. If that ever fires, the recon's documented fallback is
+ * the injection below — same recording position, from inside the callee,
+ * filtered to the OPAQUE group:</p>
+ *
+ * <pre>
+ * // FALLBACK (docs/VANILLA-FRAME-PATH.md Q6 shopping list, row-1 note):
+ * // target ChunkSectionsToRender instead of the lambda —
+ * //   &#64;Mixin(ChunkSectionsToRender.class)
+ * //   &#64;Inject(method = "renderGroup(Lnet/minecraft/client/renderer/chunk/ChunkSectionLayerGroup;"
+ * //           + "Lcom/mojang/renderpearl/api/textures/GpuSampler;)V", at = &#64;At("TAIL"))
+ * //   private void argonium_mesh$afterRenderGroup(ChunkSectionLayerGroup group, GpuSampler sampler,
+ * //           CallbackInfo ci) {
+ * //       if (group == ChunkSectionLayerGroup.OPAQUE
+ * //               && ArgoniumMeshGate.state() == ArgoniumMeshGate.State.VULKAN_MESH_SHADERS) {
+ * //           HelloMeshletRenderer.afterOpaqueTerrain(null); // no LevelRenderState here:
+ * //           // NDC triangle only — the world-space UBO needs the camera state the
+ * //           // lambda target hands us for free.
+ * //       }
+ * //   }
+ * </pre>
+ *
+ * <p>The guard ordering that paragraph described moved with the hook, and
+ * the rule behind it still binds wherever a Vulkan-touching class is
+ * called from a mixin: check {@link ArgoniumMeshGate} FIRST, so that on the
+ * OpenGL path (and on Vulkan without mesh shaders) no class importing
+ * LWJGL Vulkan is even loaded. That is wave 1's "no Vulkan classes on the
+ * GL path" discipline, and it is a class-loading rule rather than a
+ * correctness one, so it cannot be recovered by a try/catch further
+ * in.</p>
+ */
+@Mixin(LevelRenderer.class)
+abstract class LevelRendererMixin {
+
+    /** Vanilla's per-frame level render state; see argonium_mesh$captureFrameState. */
+    @Shadow
+    @Final
+    private LevelRenderState levelRenderState;
+
+    @Unique
+    private static boolean argonium_mesh$pumpHookBroken;
+
+    @Unique
+    private static boolean argonium_mesh$frameStateHookBroken;
+
+    /**
+     * NEXT (c1), 2026-09-16. 0 = not resolved yet, 1 = stash the pre-bob
+     * perspective, 2 = this session never will.
+     *
+     * <p>Resolved ONCE, but only on a frame where the gate has actually
+     * decided. {@code ArgoniumMeshGate.state} is initialised
+     * {@code State.UNKNOWN} (ArgoniumMeshGate.java:190) and is written only
+     * inside {@code onEndTick} (229-305), which returns early while
+     * {@code minecraft.gui.overlay() != null} (243-245, "still loading; the
+     * device may not exist yet") and while
+     * {@code RenderSystem.tryGetDevice() == null} (246-249). Frames and
+     * ticks are different clocks, so "the inputs are boot-time facts"
+     * (ArgoniumMeshGate.java:158-161) does NOT mean "the answer is decided by
+     * the first frame that reaches this hook". Latching an UNKNOWN would
+     * stamp 2 for the whole session and the stash would never run again -
+     * a red suite on {@code halfResArmSkipsNoPreBob}, and on a player's
+     * machine a silent, permanent lever-off, which is the exact failure
+     * this change exists to remove. Leaving the byte at 0 costs one enum
+     * compare on the frames before the decision and nothing after.</p>
+     */
+    @Unique
+    private static byte argonium_mesh$preBobGate;
+
+    /** One throw at this hook is a dead frame; latch and degrade to G0. */
+    @Unique
+    private static boolean argonium_mesh$preBobHookBroken;
+
+    // 2026-08-18 attribution wave brackets (ARMED-gated, JIT-dead otherwise).
+    @Unique
+    private static long argonium_mesh$levelRenderT0;
+
+    @Unique
+    private static long argonium_mesh$compileT0;
+
+    /**
+     * SEAM step 3 (pre16): {@code invalidateCompiledGeometry} HEAD - the
+     * reload storm's front door. This method runs
+     * {@code viewArea.releaseAllBuffers()} at ip 138 (javap, 26.2 merged
+     * jar: iterate the RotatingSectionStorage, {@code reset()} every
+     * node) and swaps in the new ViewArea at ip 149/184, all on the
+     * render thread; every one of those resets frees a mesh whose
+     * coverage test must be judged against the render distance THIS
+     * reload is applying (ip 173-176 reads it from the same Options for
+     * the new ViewArea). The walker only notices the reload next pump
+     * (ViewArea identity), so without this hook a shrink storm would
+     * park against the old, larger disc. One static call; the residency
+     * gates it on its own sticky {@code farEverArmed} arm, so a session
+     * that never enabled the far field pays two field reads and no far
+     * class-load - and {@code TerrainResidency} itself is loaded in
+     * every session by the pump wiring, so naming it here breaks no
+     * dormancy rule.
+     */
+    @Inject(
+            method = "invalidateCompiledGeometry("
+                    + "Lnet/minecraft/client/multiplayer/ClientLevel;"
+                    + "Lnet/minecraft/client/Options;"
+                    + "Lnet/minecraft/client/Camera;"
+                    + "Lnet/minecraft/client/color/block/BlockColors;)V",
+            at = @At("HEAD")
+    )
+    private void argonium_mesh$beforeGeometryInvalidated(ClientLevel level, Options options,
+            Camera camera, BlockColors blockColors, CallbackInfo ci) {
+        // Gate-checked like RenderSectionMixin's hooks, and for the same
+        // reason: on the OpenGL path TerrainResidency must never be the
+        // class this mixin loads (wave-1 dormancy). On Vulkan it is
+        // loaded in every session by the pump wiring.
+        if (ArgoniumMeshGate.state() != ArgoniumMeshGate.State.VULKAN_MESH_SHADERS) {
+            return;
+        }
+        TerrainResidency.onVanillaGeometryInvalidated(
+                options.getEffectiveRenderDistance());
+    }
+
+    /**
+     * Wave-4 frame-state capture: {@code LevelRenderer.render} HEAD hands
+     * the drawer this frame's {@code CameraRenderState} (public matrices,
+     * camera pos, cull frustum — frame-path Q2.5's table) before the frame
+     * graph executes the main pass where the kill switch fires. Triple-
+     * gated exactly like the kill switch: gate + live re-read of the
+     * effective terrain-rendering setting (wave 8: property ?? config —
+     * the {@code ArgoniumMeshConfig} matrix), so with rendering off (or on
+     * OpenGL) {@code TerrainDrawer} is never class-loaded and nothing —
+     * not even a field write — happens.
+     */
+    @Inject(
+            method = "render",
+            at = @At("HEAD")
+    )
+    private void argonium_mesh$captureFrameState(CallbackInfo ci) {
+        // The CameraRenderState render(...) receives IS this field's value:
+        // GameRenderer.renderLevel passes gameRenderState.levelRenderState
+        // .cameraRenderState (26.2 ip 46-56, 26.3 ip 29-39), and this
+        // LevelRenderer's levelRenderState is that same object (its
+        // constructor, 26.2 ip 191-199 / 26.3 ip 213-221). Reading it here
+        // instead of declaring the parameter list is what lets one handler
+        // serve both versions, whose render(...) signatures differ.
+        CameraRenderState cameraRenderState = this.levelRenderState.cameraRenderState;
+        // Wave-9 bench clock: BEFORE the gate checks, so the benchmark's
+        // vanilla-baseline half (argonium_mesh.terrainDraw flipped OFF) still
+        // captures frame times. ARMED is a static final resolved from the
+        // argonium_mesh.bench property — provably false (and JIT-dead) on every
+        // normal run; the recorder is pure JDK, GL-path-safe.
+        if (ArgoniumMeshBenchRecorder.ARMED) {
+            ArgoniumMeshBenchRecorder.onRenderFrame();
+        }
+        // 2026-08-18 attribution wave: the stage-row frame boundary lives at
+        // the SAME hook as the bench recorder's frame delta, so rows tile
+        // deltas exactly; levelRender brackets this whole method.
+        if (ArgoniumMeshCpuStages.ARMED) {
+            ArgoniumMeshCpuStages.beginFrame();
+            argonium_mesh$levelRenderT0 = System.nanoTime();
+        }
+        // 2026-09-14 NeoForge proof hook: counts in-world frames, dumps the
+        // gate and the Sodium adapter's counters, takes one screenshot and
+        // stops the client. ARMED is a static final off
+        // -Dargonium_mesh.dev.proofFrames - JIT-dead otherwise, like the two
+        // above. BEFORE the gate check on purpose: under Sodium state() is
+        // SODIUM_PRESENT and the line below returns early. Pure JDK plus
+        // Minecraft/Screenshot, no Blaze3D or LWJGL, so GL-path-safe.
+        if (ArgoniumMeshProofRun.ARMED) {
+            ArgoniumMeshProofRun.onRenderFrame();
+        }
+        // ---- NEXT (c1), 2026-09-16: the PRE-BOB perspective stash ----
+        // cameraRenderState is the CameraRenderState whose projectionMatrix
+        // GameRenderer.renderLevel copied at ip 75-87 before multiplying
+        // the COPY by the bob pose at ip 122-135, and it is never written
+        // back (one getfield at ip 81, zero putfields). So this is the
+        // canonical perspective the half-res arm derives k and NearR from,
+        // while the rasters keep BINDING the bobbed matrix they must be
+        // compared in. Without it the arm saw m11 * 0.1 = 0.143 of bob
+        // translation against a 1.0e-5 tolerance and refused essentially
+        // every walking frame; the whole 0t bench matrix is stationary
+        // cameras, so that case had never been armed.
+        //
+        // Deliberately LOOSER than the frame-state gate three lines below:
+        // it runs on the Sodium host too, because that host has no
+        // CameraRenderState of its own and its arm needs this stash. Cost
+        // on a frame nothing reads: one 16-float Matrix4f copy and one
+        // serial increment at LevelRenderer.render HEAD - small, but NOT
+        // nothing, and it is charged to every armed session including the
+        // bench's Sodium-alone control leg. The null control is where that
+        // is measured, not argued.
+        //
+        // ArgoniumMeshConfig.terrainRenderingEnabled() is deliberately NOT in
+        // this gate: it is the master DRAW switch, and a stash missing on a
+        // frame that arms costs a refused frame and a measurable lever
+        // regression, while a stash written on a frame nothing reads costs
+        // the copy above.
+        if (argonium_mesh$preBobGate == 0
+                && ArgoniumMeshGate.state() != ArgoniumMeshGate.State.UNKNOWN) {
+            argonium_mesh$preBobGate =
+                    (ArgoniumMeshGate.state() == ArgoniumMeshGate.State.VULKAN_MESH_SHADERS
+                            || ArgoniumMeshGate.sodiumAdapterArmed()) ? (byte) 1 : (byte) 2;
+        }
+        if (argonium_mesh$preBobGate == 1 && !argonium_mesh$preBobHookBroken
+                && cameraRenderState != null
+                && cameraRenderState.projectionMatrix != null) {
+            // projectionMatrix != null is the whole guard the copy needs.
+            // CameraRenderState.initialized is NOT checked: in the 26.2 jar
+            // it has exactly one writer (Camera.extractRenderState ip 0-5)
+            // and zero readers in Camera, GameRenderer, LevelRenderer or
+            // LevelRenderState, so screening on a field vanilla itself
+            // never consults would be a fail-closed guard whose trigger
+            // nobody has traced - and its failure lands in
+            // halfResArmSkipsNoPreBob, which four readers assert is 0.
+            try {
+                ArgoniumMeshProjectionCapture.recordPreBob(cameraRenderState.projectionMatrix);
+            } catch (Throwable t) {
+                argonium_mesh$preBobHookBroken = true;
+                ArgoniumMeshLog.LOGGER.error(
+                        "ArgoniumMesh pre-bob projection stash failed; the half-res occlusion "
+                                + "lever will refuse every frame from here (counted as "
+                                + "halfResArmSkipsNoPreBob if nothing ever stashed, "
+                                + "halfResArmSkipsStale once one did) and terrain draws "
+                                + "full-res", t);
+            }
+        }
+        if (argonium_mesh$frameStateHookBroken
+                || ArgoniumMeshGate.state() != ArgoniumMeshGate.State.VULKAN_MESH_SHADERS
+                || !ArgoniumMeshConfig.terrainRenderingEnabled()) {
+            return;
+        }
+        try {
+            TerrainDrawer.beginFrame(cameraRenderState);
+        } catch (Throwable t) {
+            argonium_mesh$frameStateHookBroken = true;
+            ArgoniumMeshLog.LOGGER.error(
+                    "ArgoniumMesh frame-state capture failed; terrain drawing will stay off "
+                            + "(drawOpaque never cancels without camera state)", t);
+        }
+    }
+
+    @Unique
+    private static boolean argonium_mesh$skipPrepBroken;
+
+    @Unique
+    private static long argonium_mesh$prepareT0;
+
+    /**
+     * Wave-12: bracket + candidate seam on {@code prepareChunkRenders(Matrix4fc)}
+     * — the per-frame {@code ChunkSectionsToRender} build (frame-path Q2.5:
+     * one draw-list entry per layer per visible section, one
+     * {@code DynamicUniforms$ChunkSectionInfo} UBO write per visible
+     * section, all under {@code dispatcher.lock()}). Two jobs:
+     *
+     * <p><b>(1) CPU stage bracket</b> ({@code ArgoniumMeshCpuStages.ARMED} only,
+     * JIT-dead otherwise) plus the {@code visibleSections.size()} sample —
+     * the scale term the stage's cost tracks (quadratic in render
+     * distance).</p>
+     *
+     * <p><b>(2) The {@code argonium_mesh.tune.skipVanillaPrep} candidate
+     * (DEFAULT OFF — property absent ⇒ this handler returns before touching
+     * anything, byte-identical behaviour).</b> When ArgoniumMesh will own BOTH
+     * terrain groups this frame (the exact kill-switch predicate, evaluated
+     * predictively by {@code TerrainDrawer.wouldOwnFrame()} — gate ∧ config
+     * ∧ no latch ∧ coverage guard clean ∧ camera/targets present), the
+     * entire work product of this method is dead: the jar-wide consumer
+     * census (wave-12 notes, FRAME-PATH) proves {@code ChunkSectionsToRender}
+     * is only ever consumed by its own {@code renderGroup} (which the
+     * wave-4/7 kill switch cancels) and by ArgoniumMesh's own
+     * {@code textureView()} read — so this returns a minimal record
+     * carrying the REAL atlas view (vanilla's exact lookup, bytecode ip
+     * 80–89: {@code textureManager.getTexture(TextureAtlas.LOCATION_BLOCKS)
+     * .getTextureView()}) with empty per-layer draw maps, 0 indices and an
+     * empty UBO-slice array — the same shape vanilla itself builds when
+     * {@code sectionRenderDispatcher == null} (ip 110–114's jump), and one
+     * a stray {@code renderGroup} call renders as zero draws (bytecode:
+     * {@code maxIndicesRequired == 0} ⇒ null shared index buffer; empty
+     * maps ⇒ empty draw-group loops).
+     *
+     * <p><b>The one-frame edge, stated honestly:</b> the prediction runs
+     * BEFORE the frame graph; if the drawer then throws its FIRST error
+     * mid-frame (latch), vanilla's renderGroup runs this one frame with the
+     * empty record — one frame without terrain, after which the latch makes
+     * {@code wouldOwnFrame()} false and vanilla is whole again. Mid-frame
+     * property/config flips cannot split prediction from kill switch: both
+     * run on the render thread inside one {@code LevelRenderer.render} call
+     * and the harness/options flips land between frames on that same
+     * thread. {@code TerrainDrawer} counts any occurrence
+     * ({@code prepSkipHoleFrames}) and WARNs once — the bench protocol
+     * requires that counter be ZERO for a valid A/B leg.</p>
+     */
+    @Inject(
+            method = "prepareChunkRenders",
+            at = @At("HEAD"),
+            cancellable = true
+    )
+    private void argonium_mesh$beforePrepareChunkRenders(CallbackInfoReturnable<ChunkSectionsToRender> cir) {
+        if (ArgoniumMeshCpuStages.ARMED) {
+            argonium_mesh$prepareT0 = System.nanoTime();
+            ArgoniumMeshCpuStages.noteVisibleSections(
+                    ((LevelRenderer) (Object) this).visibleSections().size());
+        }
+        // The candidate. Gate order matters: property first (absent = free),
+        // then the wave-1 gate BEFORE any TerrainDrawer reference so the
+        // LWJGL-importing drawer never class-loads on the GL path.
+        if (!ArgoniumMeshConfig.skipVanillaPrepEnabled()
+                || argonium_mesh$skipPrepBroken
+                || ArgoniumMeshGate.state() != ArgoniumMeshGate.State.VULKAN_MESH_SHADERS
+                || !ArgoniumMeshConfig.terrainRenderingEnabled()) {
+            return;
+        }
+        try {
+            if (!TerrainDrawer.wouldOwnFrame()) {
+                return;
+            }
+            GpuTextureView atlasView = Minecraft.getInstance().getTextureManager()
+                    .getTexture(TextureAtlas.LOCATION_BLOCKS).getTextureView();
+            if (atlasView == null) {
+                return; // drawer would refuse a null atlas — vanilla preps
+            }
+            // The empty product is version-shaped (26.2: the record; 26.3: an
+            // abstract class the candidate has not been carried to, so null
+            // = decline and vanilla prepares as usual).
+            ChunkSectionsToRender empty = McCompat.emptySectionsToRender(atlasView);
+            if (empty == null) {
+                return;
+            }
+            TerrainDrawer.notePrepSkipped();
+            if (ArgoniumMeshCpuStages.ARMED) {
+                // The cancel path never reaches the RETURN bracket — close
+                // the stage here so skip frames report their (tiny) cost.
+                ArgoniumMeshCpuStages.record(ArgoniumMeshCpuStages.STAGE_PREPARE_CHUNKS,
+                        System.nanoTime() - argonium_mesh$prepareT0);
+            }
+            cir.setReturnValue(empty);
+        } catch (Throwable t) {
+            argonium_mesh$skipPrepBroken = true;
+            ArgoniumMeshLog.LOGGER.error(
+                    "ArgoniumMesh skipVanillaPrep failed; vanilla prepareChunkRenders resumes for "
+                            + "this session (first and only report)", t);
+        }
+    }
+
+    /** Wave-12 stage close for the uncancelled (vanilla-prep) path. */
+    @Inject(
+            method = "prepareChunkRenders",
+            at = @At("RETURN")
+    )
+    private void argonium_mesh$afterPrepareChunkRenders(CallbackInfoReturnable<ChunkSectionsToRender> cir) {
+        if (!ArgoniumMeshCpuStages.ARMED) {
+            return;
+        }
+        ArgoniumMeshCpuStages.record(ArgoniumMeshCpuStages.STAGE_PREPARE_CHUNKS,
+                System.nanoTime() - argonium_mesh$prepareT0);
+    }
+
+    /**
+     * Wave-3b pump hook, section-build doc shopping-list row 6: inject
+     * into {@code LevelRenderer.render} immediately AFTER
+     * {@code sectionRenderDispatcher.uploadTerrainBuffersToGpu()} — inside
+     * vanilla's {@code lock()}/{@code unlock()} window (bytecode ip
+     * 647-658: lock → upload → THIS → unlock), on the render thread, with
+     * no render pass open. ArgoniumMesh records its staging→arena copies on a
+     * transient command buffer spliced into the same submission vanilla's
+     * terrain copies just joined, so both sides share one fence timeline
+     * (frame-path Q1.2 — the basis of the 3-frame free discipline).
+     *
+     * <p>{@code lock()} IS {@code copyLock} (bytecode), so every mesh free
+     * in the game is serialized against this pump by vanilla itself.</p>
+     */
+    @Inject(
+            method = "render",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher;"
+                            + "uploadTerrainBuffersToGpu()V",
+                    shift = At.Shift.AFTER
+            )
+    )
+    private void argonium_mesh$afterTerrainUpload(CallbackInfo ci) {
+        // compileUpload closes here regardless of the gate: the window is
+        // vanilla's own compileSections + uploadTerrainBuffersToGpu (inline
+        // compiles and staging drains live in it), interesting on vanilla
+        // legs too. The pump below stays gate-guarded as before.
+        if (ArgoniumMeshCpuStages.ARMED && argonium_mesh$compileT0 != 0) {
+            ArgoniumMeshCpuStages.record(ArgoniumMeshCpuStages.STAGE_COMPILE_UPLOAD,
+                    System.nanoTime() - argonium_mesh$compileT0);
+            argonium_mesh$compileT0 = 0;
+        }
+        if (argonium_mesh$pumpHookBroken || ArgoniumMeshGate.state() != ArgoniumMeshGate.State.VULKAN_MESH_SHADERS) {
+            return;
+        }
+        try {
+            // Wave-12 stage (e): the residency pump's render-thread cost —
+            // measured at the hook so standup + pump + retention sweeps all
+            // land in one honest bracket. JIT-dead unless ARMED.
+            if (ArgoniumMeshCpuStages.ARMED) {
+                long t0 = System.nanoTime();
+                ArgoniumMeshTerrainPump.afterVanillaTerrainUpload();
+                ArgoniumMeshCpuStages.record(ArgoniumMeshCpuStages.STAGE_RESIDENCY_PUMP,
+                        System.nanoTime() - t0);
+            } else {
+                ArgoniumMeshTerrainPump.afterVanillaTerrainUpload();
+            }
+        } catch (Throwable t) {
+            argonium_mesh$pumpHookBroken = true;
+            ArgoniumMeshLog.LOGGER.error(
+                    "ArgoniumMesh terrain pump hook failed outside the pump's own guard; "
+                            + "disabling the hook for this session", t);
+        }
+    }
+
+    /**
+     * 2026-08-18 attribution wave: stamp the start of vanilla's
+     * compileSections + uploadTerrainBuffersToGpu window (javap-verified:
+     * {@code private void compileSections(CameraRenderState)}). The close
+     * lives in {@link #argonium_mesh$afterTerrainUpload} — together they light
+     * the one untimed render-thread window where inline compiles and
+     * staging drains live, the storm suspect of the frame-gap analysis.
+     */
+    @Inject(
+            method = "render",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/renderer/LevelRenderer;compileSections("
+                            + "Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V"
+            )
+    )
+    private void argonium_mesh$beforeCompileSections(CallbackInfo ci) {
+        if (ArgoniumMeshCpuStages.ARMED) {
+            argonium_mesh$compileT0 = System.nanoTime();
+        }
+    }
+
+    /** 2026-08-18 attribution wave: close the whole-render-span bracket. */
+    @Inject(
+            method = "render",
+            at = @At("RETURN")
+    )
+    private void argonium_mesh$afterRender(CallbackInfo ci) {
+        if (ArgoniumMeshCpuStages.ARMED && argonium_mesh$levelRenderT0 != 0) {
+            ArgoniumMeshCpuStages.record(ArgoniumMeshCpuStages.STAGE_LEVEL_RENDER,
+                    System.nanoTime() - argonium_mesh$levelRenderT0);
+            argonium_mesh$levelRenderT0 = 0;
+        }
+    }
+}

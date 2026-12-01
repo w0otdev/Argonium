@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "id": "argonium",
+  "version": "${version}",
+  "name": "Argonium",
+  "description": "All-in-one client & server optimization suite for Minecraft 26.3: Vulkan Mesh Shaders (VK_EXT_mesh_shader) + GPU Visibility & GPU Occlusion Culling (Sodium 0.9.2/0.9.3), Vulkan UBO prealloc, Dynamic FPS, HUD caching, Entity Render Cap/LOD, 3D model hidden-face culling, audio early culling, recipe caching, villager/path/collision/item/arrow/slime/sign/falling-block optimizations, and pack fixes.",
+  "authors": [
+    "w00t"
+  ],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "preLaunch": [
+      "dev.w00t.argonium.W00tPreLaunch"
+    ],
+    "main": [
+      "dev.w00t.argonium.W00tMod"
+    ],
+    "client": [
+      "dev.w00t.argonium.client.W00tClientMod"
+    ],
+    "modmenu": [
+      "dev.w00t.argonium.client.config.W00tModMenuApi"
+    ]
+  },
+  "mixins": [
+    "argonium.mixins.json",
+    {
+      "config": "argonium.client.mixins.json",
+      "environment": "client"
+    },
+    {
+      "config": "argonium.mesh.client.mixins.json",
+      "environment": "client"
+    },
+    {
+      "config": "argonium.mesh.sodium.mixins.json",
+      "environment": "client"
+    }
+  ],
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  },
+  "recommends": {
+    "modmenu": "*"
+  },
+  "conflicts": {
+    "meshelium": "*"
+  }
+}

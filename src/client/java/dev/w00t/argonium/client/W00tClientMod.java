@@ -1,0 +1,107 @@
+package dev.w00t.argonium.client;
+
+import com.mojang.brigadier.arguments.StringArgumentType;
+import dev.w00t.argonium.W00tCompat;
+import dev.w00t.argonium.W00tMod;
+import dev.w00t.argonium.W00tStats;
+import dev.w00t.argonium.client.config.W00tConfigScreen;
+import dev.w00t.argonium.client.mesh.W00tMeshBridge;
+import dev.w00t.argonium.client.util.HudCacheState;
+import dev.w00t.argonium.client.util.RenderLightCache;
+import dev.w00t.argonium.client.util.WorldJoinWarmup;
+import dev.w00t.argonium.config.CompanionConfigTuner;
+import dev.w00t.argonium.config.W00tConfig;
+import dev.w00t.argonium.config.W00tProfile;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.minecraft.client.Minecraft;
+import net.minecraft.network.chat.Component;
+
+public final class W00tClientMod implements ClientModInitializer {
+    @Override
+    public void onInitializeClient() {
+        W00tConfig cfg = W00tConfig.get();
+        W00tMeshBridge.init();
+        W00tMod.LOGGER.info("[Argonium] Client initialized (preset={}, client={}, mesh={}, fps={}, audio={}) | {}",
+                cfg.profile().name(),
+                cfg.clientRendering,
+                cfg.meshShaderTerrain,
+                cfg.dynamicFps,
+                cfg.audioOptimization,
+                W00tCompat.formatCompatBadge());
+
+        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> WorldJoinWarmup.onWorldJoin());
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            WorldJoinWarmup.onWorldDisconnect();
+            RenderLightCache.clearAll();
+        });
+
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
+            var root = ClientCommands.literal("argonium-client")
+                    .then(ClientCommands.literal("status")
+                            .executes(ctx -> {
+                                ctx.getSource().sendFeedback(Component.literal(
+                                        "[Argonium] Preset=" + W00tConfig.get().profile().name()
+                                                + " | " + W00tCompat.formatCompatBadge()
+                                                + " | " + W00tMeshBridge.formatStatus()
+                                                + "\n" + W00tStats.formatSummary()));
+                                return 1;
+                            }))
+                    .then(ClientCommands.literal("mesh")
+                            .executes(ctx -> {
+                                W00tMeshBridge.openOptionsScreen();
+                                return 1;
+                            }))
+                    .then(ClientCommands.literal("reload")
+                            .executes(ctx -> {
+                                W00tConfig reloaded = W00tConfig.reload();
+                                HudCacheState.invalidate();
+                                ctx.getSource().sendFeedback(Component.literal(
+                                        "[Argonium] Client config reloaded (preset=" + reloaded.profile().name() + ")."));
+                                return 1;
+                            }))
+                    .then(ClientCommands.literal("resetstats")
+                            .executes(ctx -> {
+                                W00tStats.reset();
+                                ctx.getSource().sendFeedback(Component.literal("[Argonium] Stats reset."));
+                                return 1;
+                            }))
+                    .then(ClientCommands.literal("autotune")
+                            .executes(ctx -> {
+                                var report = CompanionConfigTuner.runAutoTuneNow(W00tConfig.get());
+                                ctx.getSource().sendFeedback(Component.literal(
+                                        "[Argonium] " + report.formatShort() + " (restart if modified)"));
+                                return 1;
+                            }))
+                    .then(ClientCommands.literal("config")
+                            .executes(ctx -> {
+                                Minecraft mc = Minecraft.getInstance();
+                                mc.execute(() -> mc.gui.setScreen(new W00tConfigScreen(mc.gui.screen())));
+                                return 1;
+                            }))
+                    .then(ClientCommands.literal("profile")
+                            .then(ClientCommands.argument("preset", StringArgumentType.word())
+                                    .suggests((ctx, builder) -> {
+                                        for (W00tProfile p : W00tProfile.values()) {
+                                            builder.suggest(p.name().toLowerCase());
+                                        }
+                                        return builder.buildFuture();
+                                    })
+                                    .executes(ctx -> {
+                                        String raw = StringArgumentType.getString(ctx, "preset");
+                                        if (W00tConfig.get().setPreset(raw)) {
+                                            HudCacheState.invalidate();
+                                            ctx.getSource().sendFeedback(Component.literal(
+                                                    "[Argonium] Preset = " + W00tConfig.get().profile().displayName()));
+                                            return 1;
+                                        }
+                                        ctx.getSource().sendError(Component.literal(
+                                                "[Argonium] Unknown preset: " + raw + " (use balanced, performance, ultra_safe)"));
+                                        return 0;
+                                    })));
+            dispatcher.register(root);
+        });
+    }
+}
