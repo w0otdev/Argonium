@@ -23,17 +23,21 @@ loom {
 	}
 }
 
+def modsDir = findProperty('modsDir')
+		? file(findProperty('modsDir'))
+		: (file('../mods').isDirectory() ? file('../mods') : file('F:/Minecraft/profiles/RLC SMP/mods'))
+
 dependencies {
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
 	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
 	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
 
-	compileOnly files("../mods/modmenu-21.0.2.jar")
-	compileOnly files("../mods/BetterGrassify-1.8.8+fabric.26.3.jar")
-	compileOnly files("../mods/entityculling-fabric-1.12.2-mc26.3.jar")
-	compileOnly files("../mods/xaerominimap-fabric-26.3-26.6.2.jar")
+	compileOnly files(new File(modsDir, 'modmenu-21.0.2.jar'))
+	compileOnly files(new File(modsDir, 'BetterGrassify-1.8.8+fabric.26.3.jar'))
+	compileOnly files(new File(modsDir, 'entityculling-fabric-1.12.2-mc26.3.jar'))
+	compileOnly files(new File(modsDir, 'xaerominimap-fabric-26.3-26.6.2.jar'))
 	compileOnly files("libs/xaerolib-fabric-26.3-1.8.5.jar")
-	compileOnly files("../mods/sodium-fabric-0.9.3+mc26.3.jar")
+	compileOnly files(new File(modsDir, 'sodium-fabric-0.9.3+mc26.3.jar'))
 }
 
 processResources {
