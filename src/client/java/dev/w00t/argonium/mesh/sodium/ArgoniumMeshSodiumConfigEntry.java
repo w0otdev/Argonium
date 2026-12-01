@@ -112,33 +112,22 @@ public final class ArgoniumMeshSodiumConfigEntry implements ConfigEntryPoint {
     @Override
     public void registerConfigLate(ConfigBuilder builder) {
         ModOptionsBuilder mod = builder.registerOwnModOptions();
-        mod.setName("Argonium Mesh").setVersion(version()).formatVersion(ArgoniumMeshSodiumConfigEntry::withoutBuildTag);
+        mod.setName("Argonium").setVersion(version()).formatVersion(ArgoniumMeshSodiumConfigEntry::withoutBuildTag);
         IntegerOptionBuilder overlay = builder.createIntegerOption(RENDER_DISTANCE);
         overlay.setRangeProvider(ArgoniumMeshSodiumConfigEntry::range,
-                ArgoniumMeshSodiumPage.DISTANCE_CAP, ConfigState.UPDATE_ON_REBUILD, ConfigState.UPDATE_ON_APPLY);
+                ConfigState.UPDATE_ON_REBUILD, ConfigState.UPDATE_ON_APPLY);
         overlay.setBinding(ArgoniumMeshSodiumConfigEntry::saveRenderDistance,
                 ArgoniumMeshSodiumConfigEntry::loadRenderDistance);
         mod.registerOptionOverlay(RENDER_DISTANCE, overlay, OVERLAY_PRIORITY);
         ArgoniumMeshSodiumPage.addTo(builder, mod);
         ArgoniumMeshLog.LOGGER.info(
-                "ArgoniumMesh overlays Sodium's render-distance slider: range 2..{} (Sodium's own is "
-                        + "2..32). The value is vanilla's option either way; only the range "
-                        + "differs, and it follows ArgoniumMesh's render-distance ceiling. ArgoniumMesh's "
-                        + "settings page is registered under its own entry in Sodium's video settings.",
+                "Argonium overlays Sodium's render-distance slider: range 2..{} (auto-tuned). "
+                        + "Argonium's Plug & Play status page is registered in Sodium's video settings.",
                 sliderMax(ArgoniumMeshConfig.maxRenderDistanceConfigured()));
     }
 
-    /**
-     * The same rule as the vanilla option's range in
-     * {@code ArgoniumMeshExtendedRd.onEndTick}: the widened range exists when
-     * the configured ceiling is above vanilla's 32 and the master switch is
-     * on; otherwise Sodium's own 2..32, so the two front-ends never disagree
-     * about what is valid (a disagreement is what reset players to 12).
-     * Capped at the slider ceiling; above it stays behind ArgoniumMesh's own
-     * custom-entry friction.
-     */
     static ArgoniumMeshSodiumRange range(ConfigState state) {
-        return new ArgoniumMeshSodiumRange(2, sliderMax(ArgoniumMeshSodiumPage.effectiveCap(state)), 1);
+        return new ArgoniumMeshSodiumRange(2, sliderMax(ArgoniumMeshConfig.maxRenderDistanceConfigured()), 1);
     }
 
     static int sliderMax(int configuredCap) {

@@ -1148,6 +1148,31 @@ public final class ArgoniumMeshConfig {
         save();
     }
 
+    /**
+     * Plug &amp; Play auto-tuning for the embedded mesh-shader engine.
+     * Enforces optimal runtime settings while preserving popup dismissal flags.
+     */
+    public boolean applyAutoTune(boolean hasFogModConflict) {
+        boolean changed = false;
+        FogMode desiredFog = hasFogModConflict ? FogMode.VANILLA : FogMode.OFF;
+        if (!this.enableTerrainRendering) { this.enableTerrainRendering = true; changed = true; }
+        if (!this.suppressVanillaUploads) { this.suppressVanillaUploads = true; changed = true; }
+        if (!this.arenaTrim) { this.arenaTrim = true; changed = true; }
+        if (this.maxRenderDistance != DEFAULT_MAX_RENDER_DISTANCE) { this.maxRenderDistance = DEFAULT_MAX_RENDER_DISTANCE; changed = true; }
+        if (this.occlusionMode != OcclusionMode.AUTO) { this.occlusionMode = OcclusionMode.AUTO; changed = true; }
+        if (this.occlusionAutoMinRenderDistance != DEFAULT_OCCLUSION_AUTO_RD) { this.occlusionAutoMinRenderDistance = DEFAULT_OCCLUSION_AUTO_RD; changed = true; }
+        if (!this.sodiumGpuVisibility) { this.sodiumGpuVisibility = true; changed = true; }
+        if (!this.sodiumOcclusion) { this.sodiumOcclusion = true; changed = true; }
+        if (!this.sodiumRemirrorOnRefusal) { this.sodiumRemirrorOnRefusal = true; changed = true; }
+        if (this.smartLeavesChunks != 16) { this.smartLeavesChunks = 16; changed = true; }
+        if (this.solidLeavesChunks != 0) { this.solidLeavesChunks = 0; changed = true; }
+        if (this.subPixelCullChunks != 0) { this.subPixelCullChunks = 0; changed = true; }
+        if (this.plantCullChunks != 0) { this.plantCullChunks = 0; changed = true; }
+        if (this.fogMode != desiredFog) { this.fogMode = desiredFog; changed = true; }
+        if (this.debugStats) { this.debugStats = false; changed = true; }
+        return changed;
+    }
+
     private static Path path() {
         return ArgoniumMeshPlatform.configDir().resolve("argonium-mesh.json");
     }

@@ -2,105 +2,90 @@ package dev.w00t.argonium.client.config;
 
 import dev.w00t.argonium.W00tCompat;
 import dev.w00t.argonium.W00tStats;
-import dev.w00t.argonium.client.util.HudCacheState;
+import dev.w00t.argonium.client.mesh.W00tMeshBridge;
 import dev.w00t.argonium.config.CompanionConfigTuner;
 import dev.w00t.argonium.config.W00tConfig;
 import dev.w00t.argonium.config.W00tProfile;
+import dev.w00t.argonium.mesh.ArgoniumMeshGate;
+import dev.w00t.argonium.mesh.gui.ArgoniumMeshPopupScreen;
+import net.minecraft.client.PreferredGraphicsApi;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 
 public final class W00tConfigScreen extends Screen {
+    private static final Identifier LOGO_ICON = Identifier.fromNamespaceAndPath("argonium", "icon.png");
+    private static final int CARD_HALF_WIDTH = 172;
+
     private final Screen parent;
-    private int panelTop;
-    private int panelBottom;
-    private int profileDescY;
-    private int statusY;
-    private String tuneStatus = formatTuneStatus(CompanionConfigTuner.getLastReport());
+    private int statusTop;
+    private int statusBottom;
+    private int statsTop;
+    private int statsBottom;
+    private final String tuneStatus = formatTuneStatus(CompanionConfigTuner.getLastReport());
 
     public W00tConfigScreen(Screen parent) {
-        super(Component.literal("Argonium — Auto-Tuned Performance"));
+        super(Component.literal("Argonium"));
         this.parent = parent;
     }
 
     @Override
     protected void init() {
         clearWidgets();
-        W00tConfig cfg = W00tConfig.get();
         int cx = this.width / 2;
 
-        int profileY = 42;
-        W00tProfile p = cfg.profile();
-        addRenderableWidget(Button.builder(
-                        Component.literal("Preset: " + p.displayName()),
-                        btn -> {
-                            W00tProfile next = cfg.cyclePreset();
-                            HudCacheState.invalidate();
-                            this.tuneStatus = formatTuneStatus(CompanionConfigTuner.getLastReport());
-                            btn.setMessage(Component.literal("Preset: " + next.displayName()));
-                            btn.setTooltip(Tooltip.create(Component.literal(next.description())));
-                        })
-                .bounds(cx - 150, profileY, 300, 20)
-                .tooltip(Tooltip.create(Component.literal(p.description())))
-                .build());
-
-        this.profileDescY = profileY + 25;
-
-        int startY = profileY + 38;
-        for (int i = 0; i < W00tConfig.CATEGORIES.size(); i++) {
-            W00tConfig.CategoryOption opt = W00tConfig.CATEGORIES.get(i);
-            int y = startY + i * 22;
-            addRenderableWidget(Button.builder(
-                            formatCategoryLabel(opt, cfg),
-                            btn -> {
-                                boolean next = !opt.getter().apply(cfg);
-                                opt.setter().accept(cfg, next);
-                                cfg.save();
-                                if ("autotune".equals(opt.key()) && next) {
-                                    this.tuneStatus = formatTuneStatus(CompanionConfigTuner.runAutoTune(cfg));
-                                }
-                                HudCacheState.invalidate();
-                                btn.setMessage(formatCategoryLabel(opt, cfg));
-                            })
-                    .bounds(cx - 130, y, 260, 20)
-                    .tooltip(Tooltip.create(Component.literal(opt.tooltip())))
-                    .build());
-        }
-
-        this.panelTop = startY + W00tConfig.CATEGORIES.size() * 22 + 6;
-        this.panelBottom = this.panelTop + 44;
-        this.statusY = this.panelBottom + 5;
+        this.statusTop = 48;
+        this.statusBottom = this.statusTop + 82;
+        this.statsTop = this.statusBottom + 10;
+        this.statsBottom = this.statsTop + 44;
 
         addRenderableWidget(Button.builder(Component.literal("Reset Stats"), btn -> W00tStats.reset())
-                .bounds(cx + 88, this.panelTop + 12, 76, 20)
+                .bounds(cx + CARD_HALF_WIDTH - 80, this.statsTop + 12, 74, 20)
                 .build());
 
-        int bottomY = Math.max(this.panelBottom + 18, this.height - 28);
-        addRenderableWidget(Button.builder(Component.literal("Reset Defaults"), btn -> {
-            cfg.resetDefaults();
-            HudCacheState.invalidate();
-            this.tuneStatus = formatTuneStatus(CompanionConfigTuner.getLastReport());
-            init();
-        }).bounds(cx - 150, bottomY, 145, 20).build());
+        int actionY = this.statsBottom + 10;
+        if (needsVulkanSwitch()) {
+            addRenderableWidget(Button.builder(
+                            Component.literal("Enable Vulkan (Recommended)"),
+                            btn -> enableVulkan())
+                    .bounds(cx - 105, actionY, 210, 20)
+                    .build());
+            actionY += 26;
+        }
 
+        int doneY = Math.max(actionY, this.height - 28);
         addRenderableWidget(Button.builder(Component.literal("Done"), btn -> onClose())
-                .bounds(cx + 5, bottomY, 145, 20).build());
+                .bounds(cx - 80, doneY, 160, 20)
+                .build());
+    }
+
+    private boolean needsVulkanSwitch() {
+        return this.minecraft != null
+                && this.minecraft.options != null
+                && ArgoniumMeshGate.backend() == ArgoniumMeshGate.State.OPENGL
+                && this.minecraft.options.preferredGraphicsBackend().get() != PreferredGraphicsApi.VULKAN;
+    }
+
+    private void enableVulkan() {
+        if (this.minecraft == null || this.minecraft.options == null) {
+            return;
+        }
+        this.minecraft.options.preferredGraphicsBackend().set(PreferredGraphicsApi.VULKAN);
+        this.minecraft.options.save();
+        this.minecraft.gui.setScreen(new ArgoniumMeshPopupScreen(
+                ArgoniumMeshPopupScreen.Variant.RESTART_REQUIRED, this));
     }
 
     private static String formatTuneStatus(CompanionConfigTuner.TuneReport report) {
         if (report == null) {
-            return "";
+            return "Companion configs: Optimal";
         }
         return report.filesChanged() > 0
-                ? report.formatShort() + " (restart to apply)"
+                ? report.formatShort() + " (restart if needed)"
                 : report.formatShort();
-    }
-
-    private static Component formatCategoryLabel(W00tConfig.CategoryOption opt, W00tConfig cfg) {
-        boolean on = opt.getter().apply(cfg);
-        return Component.literal(opt.label() + ": " + (on ? "ON" : "OFF"));
     }
 
     @Override
@@ -108,16 +93,37 @@ public final class W00tConfigScreen extends Screen {
         super.extractRenderState(graphics, mouseX, mouseY, partialTick);
         int cx = this.width / 2;
 
-        graphics.centeredText(this.font, this.title, cx, 12, 0xFFFFFFFF);
-        graphics.centeredText(this.font, Component.literal(W00tCompat.formatCompatBadge()), cx, 24, 0xFF88CCFF);
+        String subtitle = "Plug & Play — All Optimizations Auto-Tuned";
+        int headerWidth = Math.max(this.font.width(this.title), this.font.width(subtitle));
+        int logoX = cx - (headerWidth + 32) / 2;
+        int textX = logoX + 32;
+        graphics.blit(RenderPipelines.GUI_TEXTURED, LOGO_ICON, logoX, 12, 0.0f, 0.0f, 24, 24, 24, 24);
+        graphics.text(this.font, this.title, textX, 13, 0xFFFFFFFF);
+        graphics.text(this.font, Component.literal(subtitle), textX, 26, 0xFFFFA088);
 
-        W00tProfile p = W00tConfig.get().profile();
-        graphics.centeredText(this.font, Component.literal(p.description()), cx, this.profileDescY, 0xFFBBBBBB);
+        int cardLeft = cx - CARD_HALF_WIDTH;
+        int cardRight = cx + CARD_HALF_WIDTH;
 
-        int panelLeft = cx - 172;
-        int panelRight = cx + 172;
-        graphics.fill(panelLeft, this.panelTop, panelRight, this.panelBottom, 0x66000000);
+        graphics.fill(cardLeft, this.statusTop, cardRight, this.statusBottom, 0x66000000);
+        W00tProfile profile = W00tConfig.get().profile();
+        int threads = Runtime.getRuntime().availableProcessors();
+        graphics.text(this.font,
+                Component.literal("Auto-Tuned: " + profile.displayName() + " | " + threads + " Threads"),
+                cardLeft + 8, this.statusTop + 8, 0xFFFFFFFF);
+        graphics.text(this.font,
+                Component.literal("Terrain: " + W00tMeshBridge.formatStatus()),
+                cardLeft + 8, this.statusTop + 23, 0xFF88CCFF);
+        graphics.text(this.font,
+                Component.literal(W00tCompat.formatCompatBadge()),
+                cardLeft + 8, this.statusTop + 38, 0xFFBBBBBB);
+        graphics.text(this.font,
+                Component.literal(this.tuneStatus),
+                cardLeft + 8, this.statusTop + 53, 0xFFEED277);
+        graphics.text(this.font,
+                Component.literal("Active: Mesh Shaders, GPU Occlusion, Caches, Dynamic FPS, Audio & Server"),
+                cardLeft + 8, this.statusTop + 68, 0xFF99CCFF);
 
+        graphics.fill(cardLeft, this.statsTop, cardRight, this.statsBottom, 0x66000000);
         String clientLine = String.format(
                 "Client | HUD:%d  Ent:%d  BE:%d  Quads:%d  Font:%d  Audio:%d",
                 W00tStats.hudFramesReused.sum(),
@@ -136,16 +142,12 @@ public final class W00tConfigScreen extends Screen {
                 W00tStats.fluidTicksDeferred.sum(),
                 W00tStats.pickupScansThrottled.sum()
         );
-        graphics.text(this.font, Component.literal(clientLine), panelLeft + 8, this.panelTop + 8, 0xFF88FF88);
-        graphics.text(this.font, Component.literal(serverLine), panelLeft + 8, this.panelTop + 23, 0xFFAAFFAA);
-        if (this.tuneStatus != null && !this.tuneStatus.isEmpty()) {
-            graphics.centeredText(this.font, Component.literal(this.tuneStatus), cx, this.statusY, 0xFFEED277);
-        }
+        graphics.text(this.font, Component.literal(clientLine), cardLeft + 8, this.statsTop + 8, 0xFF88FF88);
+        graphics.text(this.font, Component.literal(serverLine), cardLeft + 8, this.statsTop + 23, 0xFFAAFFAA);
     }
 
     @Override
     public void onClose() {
-        W00tConfig.get().save();
         if (this.minecraft != null) {
             this.minecraft.gui.setScreen(this.parent);
         }

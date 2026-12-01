@@ -2,8 +2,8 @@ package dev.w00t.argonium.config;
 
 public enum W00tProfile {
     BALANCED(
-            "Balanced (Recommended)",
-            "Auto-tuned for RTX 3050 / RLC SMP: smooth HUD & 60Hz cache, 30Hz minimap, safe farm/storage caps",
+            "Balanced (Auto-Tuned)",
+            "Plug & play auto-tuned: smooth 60Hz HUD cache, 30Hz minimap, safe entity/BE/server budgets & Vulkan mesh shaders",
             false,
             512, 15, 5, true,
             true, 60, 30,

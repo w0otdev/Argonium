@@ -1,6 +1,7 @@
 package dev.w00t.argonium;
 
 import dev.w00t.argonium.mesh.ArgoniumMeshBuild;
+import dev.w00t.argonium.mesh.ArgoniumMeshConfig;
 import dev.w00t.argonium.mesh.ArgoniumMeshSodiumVersion;
 import dev.w00t.argonium.client.util.AudioCullingHelper;
 import dev.w00t.argonium.client.util.BlockEntityRenderBudget;
@@ -107,6 +108,10 @@ public final class W00tUnitTest {
 
         loaded.resetDefaults();
         assertTrue(loaded.profile() == W00tProfile.BALANCED && loaded.audioOptimization, "resetDefaults restores defaults");
+        assertTrue(W00tConfig.recommendedProfile(4, 2L << 30) == W00tProfile.PERFORMANCE,
+                "low-core / <=3GB heap recommends PERFORMANCE");
+        assertTrue(W00tConfig.recommendedProfile(16, 6L << 30) == W00tProfile.BALANCED,
+                "mid/high hardware recommends BALANCED");
         Files.deleteIfExists(cfgPath);
         Files.deleteIfExists(tmp);
     }
@@ -691,6 +696,45 @@ public final class W00tUnitTest {
         assertTrue(ArgoniumMeshSodiumVersion.matches("0.9.3+mc26.3"), "Sodium 0.9.3+mc26.3 matches");
         assertTrue(ArgoniumMeshSodiumVersion.matches("0.9.2+mc26.3"), "Sodium 0.9.2+mc26.3 also matches");
         assertTrue(!ArgoniumMeshSodiumVersion.matches("0.9.4+mc26.3"), "Sodium 0.9.4+mc26.3 rejected");
+
+        ArgoniumMeshConfig mesh = new ArgoniumMeshConfig();
+        mesh.enableTerrainRendering = false;
+        mesh.suppressVanillaUploads = false;
+        mesh.arenaTrim = false;
+        mesh.maxRenderDistance = 32;
+        mesh.occlusionMode = ArgoniumMeshConfig.OcclusionMode.OFF;
+        mesh.occlusionAutoMinRenderDistance = 64;
+        mesh.sodiumGpuVisibility = false;
+        mesh.sodiumOcclusion = false;
+        mesh.sodiumRemirrorOnRefusal = false;
+        mesh.smartLeavesChunks = 0;
+        mesh.solidLeavesChunks = 16;
+        mesh.subPixelCullChunks = 20;
+        mesh.plantCullChunks = 20;
+        mesh.fogMode = ArgoniumMeshConfig.FogMode.VANILLA;
+        mesh.debugStats = true;
+        mesh.showVulkanPrompt = false;
+
+        assertTrue(mesh.applyAutoTune(false), "applyAutoTune updates drifted mesh config");
+        assertTrue(mesh.enableTerrainRendering
+                && mesh.suppressVanillaUploads
+                && mesh.arenaTrim
+                && mesh.maxRenderDistance == ArgoniumMeshConfig.DEFAULT_MAX_RENDER_DISTANCE
+                && mesh.occlusionMode == ArgoniumMeshConfig.OcclusionMode.AUTO
+                && mesh.occlusionAutoMinRenderDistance == ArgoniumMeshConfig.DEFAULT_OCCLUSION_AUTO_RD
+                && mesh.sodiumGpuVisibility
+                && mesh.sodiumOcclusion
+                && mesh.sodiumRemirrorOnRefusal
+                && mesh.smartLeavesChunks == 16
+                && mesh.solidLeavesChunks == 0
+                && mesh.subPixelCullChunks == 0
+                && mesh.plantCullChunks == 0
+                && mesh.fogMode == ArgoniumMeshConfig.FogMode.OFF
+                && !mesh.debugStats, "applyAutoTune enforces optimal plug-and-play settings");
+        assertTrue(!mesh.showVulkanPrompt, "applyAutoTune preserves popup dismissal flag");
+        assertTrue(!mesh.applyAutoTune(false), "applyAutoTune is idempotent");
+        assertTrue(mesh.applyAutoTune(true) && mesh.fogMode == ArgoniumMeshConfig.FogMode.VANILLA,
+                "applyAutoTune yields fog to external fog mods");
     }
 
     private static void testPipBoundsSanitizer() {

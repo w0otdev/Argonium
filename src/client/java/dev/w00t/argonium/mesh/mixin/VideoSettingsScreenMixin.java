@@ -4,7 +4,7 @@
  */
 package dev.w00t.argonium.mesh.mixin;
 
-import dev.w00t.argonium.mesh.gui.ArgoniumMeshOptionsScreen;
+import dev.w00t.argonium.client.config.W00tConfigScreen;
 
 import net.minecraft.client.Options;
 import net.minecraft.client.gui.components.Button;
@@ -73,7 +73,7 @@ public abstract class VideoSettingsScreenMixin extends OptionsSubScreen {
     private void argonium_mesh$addArgoniumMeshSettingsRow(CallbackInfo ci) {
         this.list.addHeader(Component.translatable("argonium_mesh.videosettings.header"));
         this.list.addBig(Button.builder(Component.translatable("argonium_mesh.options.open"),
-                button -> this.minecraft.gui.setScreen(new ArgoniumMeshOptionsScreen(this)))
+                button -> this.minecraft.gui.setScreen(new W00tConfigScreen(this)))
                 .build());
     }
 }

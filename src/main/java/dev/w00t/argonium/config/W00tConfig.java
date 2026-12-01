@@ -81,6 +81,13 @@ public final class W00tConfig {
             )
     );
 
+    public static W00tProfile recommendedProfile(int logicalProcessors, long maxHeapBytes) {
+        if (logicalProcessors <= 6 || (maxHeapBytes > 0 && maxHeapBytes <= 3L * 1024L * 1024L * 1024L)) {
+            return W00tProfile.PERFORMANCE;
+        }
+        return W00tProfile.BALANCED;
+    }
+
     public W00tProfile profile() {
         return this.preset != null ? this.preset : W00tProfile.BALANCED;
     }
@@ -308,6 +315,10 @@ public final class W00tConfig {
             } catch (Exception e) {
                 LOGGER.warn("[Argonium] Failed to read config at {}, using defaults", path, e);
             }
+        } else {
+            config.preset = recommendedProfile(
+                    Runtime.getRuntime().availableProcessors(),
+                    Runtime.getRuntime().maxMemory());
         }
         config.sanitize();
         saveToPath(config, path);

@@ -8,6 +8,7 @@
     "w00t"
   ],
   "license": "MIT",
+  "icon": "assets/argonium/icon.png",
   "environment": "*",
   "entrypoints": {
     "preLaunch": [

@@ -102,6 +102,10 @@ public abstract class AtmosphericFogEnvironmentMixin {
     )
     private void argonium_mesh$stretchHaze(FogData data, Camera camera, ClientLevel level,
             float renderDistanceBlocks, DeltaTracker deltaTracker, CallbackInfo ci) {
+        if (System.getProperty("argonium_mesh.fogMode") == null
+                && dev.w00t.argonium.W00tCompat.hasFogModConflict()) {
+            return;
+        }
         ArgoniumMeshConfig.FogMode mode = ArgoniumMeshConfig.fogMode();
         if (mode == ArgoniumMeshConfig.FogMode.VANILLA) {
             return;

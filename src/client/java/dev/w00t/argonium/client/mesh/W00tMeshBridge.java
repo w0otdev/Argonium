@@ -1,12 +1,12 @@
 package dev.w00t.argonium.client.mesh;
 
+import dev.w00t.argonium.client.config.W00tConfigScreen;
 import dev.w00t.argonium.mesh.ArgoniumMeshConfig;
 import dev.w00t.argonium.mesh.ArgoniumMeshExtendedRd;
 import dev.w00t.argonium.mesh.ArgoniumMeshGate;
 import dev.w00t.argonium.mesh.ArgoniumMeshLaunchCheck;
 import dev.w00t.argonium.mesh.ArgoniumMeshPlatform;
 import dev.w00t.argonium.mesh.ArgoniumMeshSmokeRun;
-import dev.w00t.argonium.mesh.gui.ArgoniumMeshOptionsScreen;
 import dev.w00t.argonium.W00tCompat;
 import dev.w00t.argonium.W00tMod;
 import dev.w00t.argonium.config.W00tConfig;
@@ -41,7 +41,11 @@ public final class W00tMeshBridge {
         }
 
         ArgoniumMeshPlatform.install(new Services());
-        ArgoniumMeshConfig.get();
+        ArgoniumMeshConfig meshCfg = ArgoniumMeshConfig.get();
+        if (W00tConfig.get().isAutoTuneModConfigsEnabled()
+                && meshCfg.applyAutoTune(W00tCompat.hasFogModConflict())) {
+            meshCfg.save();
+        }
         ArgoniumMeshGate.init();
         ArgoniumMeshLaunchCheck.run();
         ArgoniumMeshExtendedRd.init();
@@ -49,7 +53,7 @@ public final class W00tMeshBridge {
 
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, buildContext) ->
                 dispatcher.register(ClientCommands.literal("argonium-mesh").executes(ctx -> {
-                    ArgoniumMeshOptionsScreen.openFromCommand();
+                    openOptionsScreen();
                     return 1;
                 })));
 
@@ -58,10 +62,10 @@ public final class W00tMeshBridge {
     }
 
     public static void openOptionsScreen() {
-        if (!initialized) {
-            return;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null) {
+            mc.schedule(() -> mc.gui.setScreen(new W00tConfigScreen(mc.gui.screen())));
         }
-        ArgoniumMeshOptionsScreen.openFromCommand();
     }
 
     public static String formatStatus() {
