@@ -37,6 +37,8 @@
     "BetterGrassifyAirSpriteFixMixin",
     "FogRendererSanitizerMixin",
     "DSurroundExtendedFogFixMixin",
+    "PipTextureBoundsGuardMixin",
+    "PipGuiRendererGuardMixin",
     "ProjectileRenderDistanceMixin"
   ],
   "injectors": {

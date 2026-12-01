@@ -6,6 +6,10 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+
 public final class HudCacheState {
     public static boolean reusingCachedFrame = false;
     public static boolean preserveAfterRender = false;
@@ -14,6 +18,10 @@ public final class HudCacheState {
     private static long lastExtractNs = 0L;
     private static long lastFingerprint = Long.MIN_VALUE;
     private static int lastLevelIdentity = 0;
+
+    private static boolean flowHandlesInitialized = false;
+    private static MethodHandle flowIsInTransition;
+    private static MethodHandle flowIsClosing;
 
     private HudCacheState() {}
 
@@ -35,7 +43,7 @@ public final class HudCacheState {
             boolean statePrepared,
             int refreshHz
     ) {
-        if (hasScreen || hasOverlay || hudHidden || mc.level == null || mc.player == null) {
+        if (hasScreen || hasOverlay || hudHidden || mc.level == null || mc.player == null || isFlowInTransition()) {
             preserveAfterRender = false;
             reusingCachedFrame = false;
             return false;
@@ -61,7 +69,8 @@ public final class HudCacheState {
                 || player.portalEffectIntensity > 0.0f
                 || player.isScoping()
                 || player.isSleeping()
-                || player.getRemainingFireTicks() > 0) {
+                || player.getRemainingFireTicks() > 0
+                || hasFoilInHotbar(player)) {
             preserveAfterRender = false;
             reusingCachedFrame = false;
             return false;
@@ -111,6 +120,47 @@ public final class HudCacheState {
         return h;
     }
 
+    private static boolean hasFoilInHotbar(LocalPlayer player) {
+        Inventory inv = player.getInventory();
+        for (int i = 0; i < 9; i++) {
+            ItemStack stack = inv.getItem(i);
+            if (!stack.isEmpty() && stack.hasFoil()) {
+                return true;
+            }
+        }
+        ItemStack offhand = player.getOffhandItem();
+        return !offhand.isEmpty() && offhand.hasFoil();
+    }
+
+    private static boolean isFlowInTransition() {
+        if (!flowHandlesInitialized) {
+            flowHandlesInitialized = true;
+            if (W00tCompat.isLoaded("flow")) {
+                try {
+                    Class<?> flowApi = Class.forName("dev.imb11.flow.api.FlowAPI", false, HudCacheState.class.getClassLoader());
+                    MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+                    MethodType boolType = MethodType.methodType(boolean.class);
+                    flowIsInTransition = lookup.findStatic(flowApi, "isInTransition", boolType);
+                    flowIsClosing = lookup.findStatic(flowApi, "isClosing", boolType);
+                } catch (Throwable ignored) {
+                    flowIsInTransition = null;
+                    flowIsClosing = null;
+                }
+            }
+        }
+        try {
+            if (flowIsInTransition != null && (boolean) flowIsInTransition.invokeExact()) {
+                return true;
+            }
+            if (flowIsClosing != null && (boolean) flowIsClosing.invokeExact()) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+            return false;
+        }
+        return false;
+    }
+
     private static long mixItem(long h, ItemStack stack) {
         if (stack.isEmpty()) {
             return mix(h, 0);
@@ -119,6 +169,7 @@ public final class HudCacheState {
         h = mix(h, stack.getCount());
         h = mix(h, stack.getDamageValue());
         h = mix(h, stack.getPopTime());
+        h = mix(h, stack.hasFoil() ? 1 : 0);
         return h;
     }
 

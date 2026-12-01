@@ -37,6 +37,7 @@ public final class W00tStats {
     public static final LongAdder localChunkBatchesPaced = new LongAdder();
     public static final LongAdder chunkBatchSpikesIgnored = new LongAdder();
     public static final LongAdder fogBoundsSanitized = new LongAdder();
+    public static final LongAdder pipBoundsSanitized = new LongAdder();
 
     private W00tStats() {}
 
@@ -75,12 +76,13 @@ public final class W00tStats {
         localChunkBatchesPaced.reset();
         chunkBatchSpikesIgnored.reset();
         fogBoundsSanitized.reset();
+        pipBoundsSanitized.reset();
     }
 
     public static String formatSummary() {
         return String.format(
                 "Argonium stats | UBO:%d HUD:%d Minimap:%d WMap:%d XCfg:%d EntCull:%d BECull:%d Shad:%d Tag:%d Layer:%d ItemMesh:%d Quads:%d Font:%d PartLight:%d PartSec:%d BELight:%d EntLight:%d CliMob:%d AnimTick:%d Audio:%d | "
-                        + "Recipe:%d FurnNeg:%d PreMerge:%d CollCap:%d Vill:%d Arrow:%d Path:%d Fluid:%d Fall:%d Pickup:%d BGAir:%d LocalChunkPace:%d BatchSpike:%d FogFix:%d",
+                        + "Recipe:%d FurnNeg:%d PreMerge:%d CollCap:%d Vill:%d Arrow:%d Path:%d Fluid:%d Fall:%d Pickup:%d BGAir:%d LocalChunkPace:%d BatchSpike:%d FogFix:%d PipFix:%d",
                 uboPreallocated.sum(),
                 hudFramesReused.sum(),
                 minimapFramesReused.sum(),
@@ -114,7 +116,8 @@ public final class W00tStats {
                 betterGrassAirFixed.sum(),
                 localChunkBatchesPaced.sum(),
                 chunkBatchSpikesIgnored.sum(),
-                fogBoundsSanitized.sum()
+                fogBoundsSanitized.sum(),
+                pipBoundsSanitized.sum()
         );
     }
 }

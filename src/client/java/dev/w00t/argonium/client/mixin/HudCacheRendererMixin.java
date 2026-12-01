@@ -41,7 +41,7 @@ public abstract class HudCacheRendererMixin {
     @Inject(method = "prepare", at = @At("TAIL"))
     private void w00t$markPrepared(CallbackInfo ci) {
         W00tGuiRenderStateExt ext = (W00tGuiRenderStateExt) this.renderState;
-        if (ext.w00t$hasPip()) {
+        if (ext.w00t$hasPip() || ext.w00t$hasDynamicItem()) {
             HudCacheState.preserveAfterRender = false;
             ext.w00t$setPrepared(false);
             return;
@@ -62,10 +62,18 @@ public abstract class HudCacheRendererMixin {
         HudCacheState.skipNextReset = HudCacheState.preserveAfterRender;
     }
 
+    @Inject(method = "clearUnusedOversizedItemRenderers", at = @At("HEAD"), cancellable = true)
+    private void w00t$preserveOversizedItemsOnCachedFrame(CallbackInfo ci) {
+        if (HudCacheState.preserveAfterRender) {
+            ci.cancel();
+        }
+    }
+
     @Inject(method = "endFrame", at = @At("HEAD"), cancellable = true)
     private void w00t$preserveItemAtlasOnCachedFrame(CallbackInfo ci) {
-        if (HudCacheState.reusingCachedFrame) {
-            HudCacheState.reusingCachedFrame = false;
+        boolean preserve = HudCacheState.preserveAfterRender || HudCacheState.reusingCachedFrame;
+        HudCacheState.reusingCachedFrame = false;
+        if (preserve) {
             ci.cancel();
         }
     }

@@ -44,6 +44,8 @@ public final class W00tMixinPlugin implements IMixinConfigPlugin {
             Map.entry("BetterGrassifyAirSpriteFixMixin", c -> c.clientRendering && W00tCompat.hasBetterGrassify()),
             Map.entry("FogRendererSanitizerMixin", c -> c.clientRendering),
             Map.entry("DSurroundExtendedFogFixMixin", c -> c.clientRendering && W00tCompat.hasDSurroundExtendedViewFog()),
+            Map.entry("PipTextureBoundsGuardMixin", c -> true),
+            Map.entry("PipGuiRendererGuardMixin", c -> true),
             Map.entry("CraftingMenuRecipeCacheMixin", c -> c.serverOptimizations),
             Map.entry("InventoryMenuRecipeCacheMixin", c -> c.serverOptimizations),
             Map.entry("CrafterRecipeCacheSizeMixin", c -> c.serverOptimizations),

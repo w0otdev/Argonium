@@ -11,6 +11,7 @@ import dev.w00t.argonium.client.util.MinimapThrottleState;
 import dev.w00t.argonium.client.util.ModelQuadCuller;
 import dev.w00t.argonium.client.util.ModelQuadCuller.AxisDir;
 import dev.w00t.argonium.client.util.ModelQuadCuller.CuboidBox;
+import dev.w00t.argonium.client.util.PipBoundsSanitizer;
 import dev.w00t.argonium.client.util.RenderLightCache;
 import dev.w00t.argonium.client.util.WorldJoinWarmup;
 import dev.w00t.argonium.config.CompanionConfigTuner;
@@ -51,7 +52,8 @@ public final class W00tUnitTest {
         testProjectileVisibility();
         testAudioCullingHelper();
         testMeshShaderConfigAndSodiumVersion();
-        System.out.println("[Argonium] All 17 unit test suites PASSED.");
+        testPipBoundsSanitizer();
+        System.out.println("[Argonium] All 18 unit test suites PASSED.");
     }
 
     private static void testConfigAndProfileRoundTrip() throws Exception {
@@ -689,6 +691,43 @@ public final class W00tUnitTest {
         assertTrue(ArgoniumMeshSodiumVersion.matches("0.9.3+mc26.3"), "Sodium 0.9.3+mc26.3 matches");
         assertTrue(ArgoniumMeshSodiumVersion.matches("0.9.2+mc26.3"), "Sodium 0.9.2+mc26.3 also matches");
         assertTrue(!ArgoniumMeshSodiumVersion.matches("0.9.4+mc26.3"), "Sodium 0.9.4+mc26.3 rejected");
+    }
+
+    private static void testPipBoundsSanitizer() {
+        long maxAlloc = 256L * 1024L * 1024L;
+        assertTrue(PipBoundsSanitizer.isValidPipExtent(10, 20, 90, 120, 3, 1.0f, 8192, maxAlloc),
+                "normal PiP extent accepted");
+        assertTrue(!PipBoundsSanitizer.isValidPipExtent(10, 20, 10, 120, 3, 1.0f, 8192, maxAlloc),
+                "zero width PiP rejected");
+        assertTrue(!PipBoundsSanitizer.isValidPipExtent(10, 20, 90, 20, 3, 1.0f, 8192, maxAlloc),
+                "zero height PiP rejected");
+        assertTrue(!PipBoundsSanitizer.isValidPipExtent(90, 20, 10, 120, 3, 1.0f, 8192, maxAlloc),
+                "negative width PiP rejected");
+        assertTrue(!PipBoundsSanitizer.isValidPipExtent(10, 120, 90, 20, 3, 1.0f, 8192, maxAlloc),
+                "negative height PiP rejected");
+        assertTrue(!PipBoundsSanitizer.isValidPipExtent(10, 20, 90, 120, 0, 1.0f, 8192, maxAlloc),
+                "non-positive guiScale rejected");
+        assertTrue(!PipBoundsSanitizer.isValidPipExtent(10, 20, 90, 120, -2, 1.0f, 8192, maxAlloc),
+                "negative guiScale rejected");
+        assertTrue(!PipBoundsSanitizer.isValidPipExtent(10, 20, 90, 120, 2, Float.NaN, 8192, maxAlloc),
+                "NaN scale rejected");
+        assertTrue(!PipBoundsSanitizer.isValidPipExtent(10, 20, 90, 120, 2, Float.POSITIVE_INFINITY, 8192, maxAlloc),
+                "infinite scale rejected");
+        assertTrue(!PipBoundsSanitizer.isValidPipExtent(0, 0, 1_073_741_825, 16, 2, 1.0f, 8192, maxAlloc),
+                "overflowing extent rejected");
+        assertTrue(!PipBoundsSanitizer.isValidPipExtent(0, 0, 3000, 100, 4, 1.0f, 8192, maxAlloc),
+                "dimension exceeding maxDimension after guiScale rejected");
+        assertTrue(!PipBoundsSanitizer.isValidPipExtent(0, 0, 4096, 4096, 1, 1.0f, 8192, 16L * 1024L * 1024L),
+                "allocation exceeding maxMemoryAllocationSize rejected");
+
+        assertTrue(PipBoundsSanitizer.computeSafeMaxDimension(16384, 2560, 1440) == 5120,
+                "safe max dimension clamps 16384 to 2x max framebuffer axis (5120)");
+        assertTrue(PipBoundsSanitizer.computeSafeMaxDimension(4096, 2560, 1440) == 4096,
+                "smaller device max dimension respected");
+        assertTrue(PipBoundsSanitizer.computeSafeMaxDimension(16384, 1280, 720) == 4096,
+                "minimum 4096 floor respected for small framebuffers");
+        assertTrue(PipBoundsSanitizer.computeSafeMaxDimension(0, 0, 0) == PipBoundsSanitizer.DEFAULT_MAX_TEXTURE_SIZE,
+                "missing device/window dimensions fall back to default max texture size");
     }
 
     private static void assertTrue(boolean cond, String msg) {
