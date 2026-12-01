@@ -41,6 +41,10 @@ public abstract class LocalChunkSendPacerMixin {
     @Unique
     private int w00t$batchesSent = 0;
 
+    /** Last rate the client asked for in a batch ack (vanilla-clamped), before any floor. */
+    @Unique
+    private float w00t$clientDesired = ChunkBootPacer.LOCAL_INITIAL_DESIRED_CHUNKS;
+
     @Inject(method = "<init>", at = @At("TAIL"))
     private void w00t$initLocalPacer(boolean memoryConnection, CallbackInfo ci) {
         if (W00tConfig.get().serverOptimizations && this.memoryConnection) {
@@ -52,7 +56,13 @@ public abstract class LocalChunkSendPacerMixin {
     @Inject(method = "onChunkBatchReceivedByClient", at = @At("TAIL"))
     private void w00t$keepLocalFloor(float desiredChunksPerTick, CallbackInfo ci) {
         if (W00tConfig.get().serverOptimizations && this.memoryConnection) {
-            this.desiredChunksPerTick = Math.max(this.desiredChunksPerTick, ChunkBootPacer.LOCAL_INITIAL_DESIRED_CHUNKS);
+            this.w00t$clientDesired = this.desiredChunksPerTick;
+            // Floor only during the join warmup. Afterwards the client's measured rate is
+            // authoritative: flooring it forever is what turned every teleport backlog into a
+            // flood of chunk packets applied on the render thread.
+            if (ChunkBootPacer.isLocalWarmup(this.w00t$batchesSent)) {
+                this.desiredChunksPerTick = Math.max(this.desiredChunksPerTick, ChunkBootPacer.LOCAL_INITIAL_DESIRED_CHUNKS);
+            }
         }
     }
 
@@ -65,7 +75,7 @@ public abstract class LocalChunkSendPacerMixin {
         if (!W00tConfig.get().serverOptimizations || !this.memoryConnection) {
             return;
         }
-        int cap = ChunkBootPacer.localBatchCap(this.w00t$batchesSent);
+        int cap = ChunkBootPacer.localBatchCap(this.w00t$batchesSent, this.w00t$clientDesired);
         if (this.pendingChunks.size() <= cap) {
             this.w00t$batchesSent++;
             return;

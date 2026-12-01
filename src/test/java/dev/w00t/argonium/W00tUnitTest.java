@@ -535,6 +535,16 @@ public final class W00tUnitTest {
                 "initial local batch cap uses warmup cap");
         assertTrue(ChunkBootPacer.localBatchCap(ChunkBootPacer.LOCAL_WARMUP_BATCHES) == ChunkBootPacer.LOCAL_STEADY_BATCH_CAP,
                 "steady local batch cap increases after warmup batches");
+        assertTrue(ChunkBootPacer.localBatchCap(0, 1.0f) == ChunkBootPacer.LOCAL_WARMUP_BATCH_CAP,
+                "warmup ignores client rate");
+        assertTrue(ChunkBootPacer.localBatchCap(ChunkBootPacer.LOCAL_WARMUP_BATCHES, 6.2f) == 7,
+                "steady cap follows client-reported rate");
+        assertTrue(ChunkBootPacer.localBatchCap(ChunkBootPacer.LOCAL_WARMUP_BATCHES, 0.01f) == ChunkBootPacer.LOCAL_STEADY_MIN_BATCH,
+                "steady cap has a floor so a teleport backlog never stalls");
+        assertTrue(ChunkBootPacer.localBatchCap(ChunkBootPacer.LOCAL_WARMUP_BATCHES, 64f) == ChunkBootPacer.LOCAL_STEADY_BATCH_CAP,
+                "steady cap is bounded");
+        assertTrue(ChunkBootPacer.localBatchCap(ChunkBootPacer.LOCAL_WARMUP_BATCHES, Float.NaN) == ChunkBootPacer.LOCAL_STEADY_MIN_BATCH,
+                "NaN client rate falls to the floor");
         assertTrue(!ChunkBootPacer.shouldIgnoreWarmupSample(false, 10, 50_000_000L),
                 "post-warmup spike sample is accepted");
         assertTrue(!ChunkBootPacer.shouldIgnoreWarmupSample(true, 10, 10_000_000L),
