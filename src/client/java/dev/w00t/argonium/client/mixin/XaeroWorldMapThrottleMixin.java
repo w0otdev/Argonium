@@ -1,7 +1,9 @@
 package dev.w00t.argonium.client.mixin;
 
 import dev.w00t.argonium.W00tStats;
+import dev.w00t.argonium.client.util.TeleportBurstGuard;
 import dev.w00t.argonium.client.util.WorldJoinWarmup;
+import dev.w00t.argonium.client.util.XaeroThrottlePolicy;
 import dev.w00t.argonium.config.W00tConfig;
 import net.minecraft.client.Minecraft;
 import org.spongepowered.asm.mixin.Mixin;
@@ -25,13 +27,20 @@ public abstract class XaeroWorldMapThrottleMixin {
         if (!cfg.isMinimapPipThrottleEnabled() || mc == null || (mc.gui != null && mc.gui.screen() != null)) {
             return;
         }
-        int targetHz = 20;
-        if (WorldJoinWarmup.isWarmingUp() || (cfg.isDynamicFpsEnabled() && !mc.isWindowActive())) {
-            targetHz = 10;
+        if (TeleportBurstGuard.isInitialQuiet()) {
+            W00tStats.worldMapFramesSkipped.increment();
+            ci.cancel();
+            return;
         }
-        long intervalNs = 1_000_000_000L / targetHz;
+        boolean unfocused = cfg.isDynamicFpsEnabled() && !mc.isWindowActive();
+        int targetHz = XaeroThrottlePolicy.worldMapBackgroundHz(
+                cfg.profile(),
+                WorldJoinWarmup.isWarmingUp(),
+                TeleportBurstGuard.isActive(),
+                unfocused
+        );
         long now = System.nanoTime();
-        if (this.w00t$lastRenderProcessNs != 0L && (now - this.w00t$lastRenderProcessNs) < intervalNs) {
+        if (XaeroThrottlePolicy.shouldSkipInterval(this.w00t$lastRenderProcessNs, now, targetHz)) {
             W00tStats.worldMapFramesSkipped.increment();
             ci.cancel();
             return;

@@ -72,11 +72,12 @@ public final class CompanionConfigTuner {
         int physical = Math.max(2, logical / 2);
         int sodiumThreads = Math.clamp((physical * 3) / 4, 2, 8);
         int c2meParallelism = Math.clamp(physical - 2, 2, 8);
+        int c2mePerfLoads = Math.clamp(physical * 4, 16, 32);
 
         return switch (effective) {
             case PERFORMANCE -> new HardwareBudget(
                     logical, sodiumThreads, c2meParallelism,
-                    16, 200, 4, 20.0f, 48, 15,
+                    c2mePerfLoads, 200, 4, 20.0f, 48, 15,
                     "\"DEPTH\"", 1, 2048, 0.55, 0.25, true, true
             );
             case ULTRA_SAFE -> new HardwareBudget(

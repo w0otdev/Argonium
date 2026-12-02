@@ -14,4 +14,12 @@ public final class EntityCullingBridge {
     public static boolean isAlreadyCulled(BlockEntity blockEntity) {
         return blockEntity instanceof Cullable c && !c.isForcedVisible() && (c.isCulled() || c.isOutOfCamera());
     }
+
+    public static void forceVisible(Entity entity) {
+        if (entity instanceof Cullable c) {
+            c.setCulled(false);
+            c.setOutOfCamera(false);
+            c.setTimeout();
+        }
+    }
 }

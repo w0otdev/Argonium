@@ -12,7 +12,10 @@
     "ChunkRenderListAccessor",
     "VKIndirectContextMixin",
     "VulkanGpuBufferDirectMixin",
-    "ConfigLoaderFabricMixin"
+    "ConfigLoaderFabricMixin",
+    "FrameProbeSodiumMixin",
+    "SodiumTeleportPacerMixin",
+    "SodiumChunkTrackerPacerMixin"
   ],
   "injectors": {
     "defaultRequire": 1

@@ -13,6 +13,11 @@ public final class W00tCompat {
     private static final String XAERO_CLIENT_CONFIG_MGR = "xaero/lib/client/config/ClientConfigManager.class";
     private static final String SODIUM_WORLD_RENDERER = "net/caffeinemc/mods/sodium/client/render/SodiumWorldRenderer.class";
     private static final String DSURROUND_EXTENDED_VIEW_FOG = "org/orecruncher/dsurround/processing/fog/ExtendedViewFog.class";
+    private static final String XAERO_MINIMAP_WRITER = "xaero/common/minimap/write/MinimapWriter.class";
+    private static final String XAERO_BLOCK_COLOR_UTILS = "xaero/lib/client/level/block/BlockTextureColorUtils.class";
+    private static final String LITEMATICA_RENDER_HANDLER = "fi/dy/masa/litematica/event/RenderHandler.class";
+    private static final String XAERO_WORLDMAP_WRITER = "xaero/map/MapWriter.class";
+    private static final String VCRAFT_ARMOR_HUD = "com/vcraft/reborn/client/hud/overlay/ArmorHudRenderer.class";
 
     private W00tCompat() {}
 
@@ -96,6 +101,66 @@ public final class W00tCompat {
         }
     }
 
+    public static boolean hasXaeroMinimapWriter() {
+        if (!hasXaeroMinimap()) {
+            return false;
+        }
+        try {
+            ClassLoader cl = W00tCompat.class.getClassLoader();
+            return cl != null && cl.getResource(XAERO_MINIMAP_WRITER) != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean hasXaeroBlockColorUtils() {
+        if (!isLoaded("xaerolib")) {
+            return false;
+        }
+        try {
+            ClassLoader cl = W00tCompat.class.getClassLoader();
+            return cl != null && cl.getResource(XAERO_BLOCK_COLOR_UTILS) != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean hasLitematicaRenderHandler() {
+        if (!isLoaded("litematica")) {
+            return false;
+        }
+        try {
+            ClassLoader cl = W00tCompat.class.getClassLoader();
+            return cl != null && cl.getResource(LITEMATICA_RENDER_HANDLER) != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean hasXaeroWorldMapWriter() {
+        if (!isLoaded("xaeroworldmap")) {
+            return false;
+        }
+        try {
+            ClassLoader cl = W00tCompat.class.getClassLoader();
+            return cl != null && cl.getResource(XAERO_WORLDMAP_WRITER) != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean hasVcraftArmorHud() {
+        if (!isLoaded("vcraft-reborn")) {
+            return false;
+        }
+        try {
+            ClassLoader cl = W00tCompat.class.getClassLoader();
+            return cl != null && cl.getResource(VCRAFT_ARMOR_HUD) != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     public static boolean hasSodium() {
         return isLoaded("sodium");
     }
@@ -136,6 +201,18 @@ public final class W00tCompat {
         return isLoaded("immersive_optimization");
     }
 
+    public static boolean hasPearlOptimizer() {
+        return isLoaded("pearloptimizer") || isLoaded("pearloptimizer_bundle");
+    }
+
+    public static boolean hasExplosionOverhaul() {
+        return isLoaded("explosionoverhaul");
+    }
+
+    public static boolean hasSnappyBlocks() {
+        return isLoaded("snappy_blocks");
+    }
+
     public static boolean hasDSurroundExtendedViewFog() {
         if (!isLoaded("dsurround")) {
             return false;
@@ -163,6 +240,8 @@ public final class W00tCompat {
         if (hasBetterGrassify()) linked.add("BetterGrassifyFix");
         if (hasMyTotemDoll()) linked.add("MyTotemDoll");
         if (hasImmersiveOptimization()) linked.add("ImmersiveOpt");
+        if (hasPearlOptimizer()) linked.add("PearlOptimizer");
+        if (hasExplosionOverhaul()) linked.add("ExplosionOverhaul");
         if (dev.w00t.argonium.config.W00tConfig.get().isMeshShaderTerrainEnabled() && !hasExternalMeshMod()) {
             linked.add(hasSodium() ? "MeshShader+Sodium" : "MeshShader");
         }

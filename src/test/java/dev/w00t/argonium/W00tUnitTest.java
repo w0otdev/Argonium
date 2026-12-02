@@ -3,8 +3,11 @@ package dev.w00t.argonium;
 import dev.w00t.argonium.mesh.ArgoniumMeshBuild;
 import dev.w00t.argonium.mesh.ArgoniumMeshConfig;
 import dev.w00t.argonium.mesh.ArgoniumMeshSodiumVersion;
+import dev.w00t.argonium.client.util.AnchorPredictionState;
 import dev.w00t.argonium.client.util.AudioCullingHelper;
 import dev.w00t.argonium.client.util.BlockEntityRenderBudget;
+import dev.w00t.argonium.client.util.ClientSoundDedup;
+import dev.w00t.argonium.client.util.CushionPredictionState;
 import dev.w00t.argonium.client.util.EntityRenderBudget;
 import dev.w00t.argonium.client.util.FogBoundsSanitizer;
 import dev.w00t.argonium.client.util.FontWidthCache;
@@ -12,19 +15,29 @@ import dev.w00t.argonium.client.util.MinimapThrottleState;
 import dev.w00t.argonium.client.util.ModelQuadCuller;
 import dev.w00t.argonium.client.util.ModelQuadCuller.AxisDir;
 import dev.w00t.argonium.client.util.ModelQuadCuller.CuboidBox;
+import dev.w00t.argonium.client.util.PacketDrainBudget;
 import dev.w00t.argonium.client.util.PipBoundsSanitizer;
+import dev.w00t.argonium.client.util.ProjectilePredictionState;
 import dev.w00t.argonium.client.util.RenderLightCache;
+import dev.w00t.argonium.client.util.TeleportBurstGuard;
+import dev.w00t.argonium.client.util.TeleportCameraTransition;
+import dev.w00t.argonium.client.util.TeleportFrameProbe;
 import dev.w00t.argonium.client.util.WorldJoinWarmup;
+import dev.w00t.argonium.client.util.XaeroThrottlePolicy;
 import dev.w00t.argonium.config.CompanionConfigTuner;
 import dev.w00t.argonium.config.W00tConfig;
 import dev.w00t.argonium.config.W00tProfile;
+import dev.w00t.argonium.util.AnchorWaterCheck;
 import dev.w00t.argonium.util.ChunkBootPacer;
+import dev.w00t.argonium.util.CushionGeometry;
 import dev.w00t.argonium.util.ItemBurstPreMerger;
 import dev.w00t.argonium.util.PathFailTracker;
 import dev.w00t.argonium.util.ProjectileVisibility;
 import dev.w00t.argonium.util.SpecialDatesCache;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.minecraft.network.chat.Style;
 import net.minecraft.util.FormattedCharSequence;
+import net.minecraft.world.phys.Vec3;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -54,7 +67,14 @@ public final class W00tUnitTest {
         testAudioCullingHelper();
         testMeshShaderConfigAndSodiumVersion();
         testPipBoundsSanitizer();
-        System.out.println("[Argonium] All 18 unit test suites PASSED.");
+        testTeleportCameraTransition();
+        testTeleportBurstGuard();
+        testXaeroThrottlePolicy();
+        testProjectilePredictionState();
+        testCushionGeometryAndPrediction();
+        testAnchorPredictionAndSoundDedup();
+        testPacketBudgetAndXaeroWriterCap();
+        System.out.println("[Argonium] All 25 unit test suites PASSED.");
     }
 
     private static void testConfigAndProfileRoundTrip() throws Exception {
@@ -75,6 +95,9 @@ public final class W00tUnitTest {
 
         assertTrue(cfg.setCategory("audio", false), "setCategory(audio, false) works");
         assertTrue(!cfg.isAudioCullingEnabled(), "audioOptimization disabled");
+        assertTrue(cfg.clientPrediction && cfg.isClientPredictionEnabled(), "clientPrediction defaults to true");
+        assertTrue(cfg.setCategory("prediction", false), "setCategory(prediction, false) works");
+        assertTrue(!cfg.isClientPredictionEnabled(), "clientPrediction disabled");
         assertTrue(!cfg.setCategory("nonexistent", false), "unknown category rejected");
 
         W00tConfig.saveToPath(cfg, cfgPath);
@@ -84,11 +107,13 @@ public final class W00tUnitTest {
         W00tConfig loaded = W00tConfig.loadFromPath(cfgPath);
         assertTrue(loaded.profile() == W00tProfile.PERFORMANCE, "preset round-trip");
         assertTrue(!loaded.audioOptimization, "audioOptimization round-trip");
+        assertTrue(!loaded.clientPrediction, "clientPrediction round-trip");
         assertTrue(loaded.clientRendering && loaded.dynamicFps && loaded.serverOptimizations, "other toggles preserved");
         assertTrue(loaded.isBlockEntityRenderOptEnabled() && loaded.isFontWidthCacheEnabled(), "client sub-toggles active");
         assertTrue(loaded.isDropPreMergeEnabled() && loaded.isFluidBurstLimiterEnabled() && loaded.isPickupThrottleEnabled(),
                 "server v1.1.0 toggles active");
 
+        assertTrue(loaded.setCategory("prediction", true), "re-enable clientPrediction");
         assertTrue(loaded.cyclePreset() == W00tProfile.ULTRA_SAFE, "cyclePreset -> ULTRA_SAFE");
         assertTrue(loaded.profile().strictVanillaParity
                         && !loaded.isHudCachingEnabled()
@@ -96,7 +121,8 @@ public final class W00tUnitTest {
                         && !loaded.isEntityRenderOptEnabled()
                         && !loaded.isBlockEntityRenderOptEnabled()
                         && !loaded.isAnimateTickOptEnabled()
-                        && !loaded.isClientMobTickLodEnabled(),
+                        && !loaded.isClientMobTickLodEnabled()
+                        && !loaded.isClientPredictionEnabled(),
                 "ULTRA_SAFE disables visual/behavior-altering opts");
         assertTrue(loaded.isVulkanUboEnabled()
                         && loaded.isFontWidthCacheEnabled()
@@ -107,7 +133,8 @@ public final class W00tUnitTest {
         assertTrue(loaded.cyclePreset() == W00tProfile.BALANCED, "cyclePreset wraps -> BALANCED");
 
         loaded.resetDefaults();
-        assertTrue(loaded.profile() == W00tProfile.BALANCED && loaded.audioOptimization, "resetDefaults restores defaults");
+        assertTrue(loaded.profile() == W00tProfile.BALANCED && loaded.audioOptimization && loaded.clientPrediction,
+                "resetDefaults restores defaults");
         assertTrue(W00tConfig.recommendedProfile(4, 2L << 30) == W00tProfile.PERFORMANCE,
                 "low-core / <=3GB heap recommends PERFORMANCE");
         assertTrue(W00tConfig.recommendedProfile(16, 6L << 30) == W00tProfile.BALANCED,
@@ -323,6 +350,8 @@ public final class W00tUnitTest {
         assertTrue(b8.sodiumThreads() == 3 && b8.c2meParallelism() == 2, "8-thread CPU allocates 3+2 workers");
         assertTrue(b8.c2meMaxConcurrentLoads() == 16 && b8.c2meChunkSendPct() == 200 && b8.xaeroMapWritingDistance() == 4,
                 "PERFORMANCE companion thresholds");
+        var b16Perf = CompanionConfigTuner.computeBudget(16, W00tProfile.PERFORMANCE);
+        assertTrue(b16Perf.c2meMaxConcurrentLoads() == 32, "16-thread PERFORMANCE CPU scales C2ME loads to 32");
         assertTrue(b16.particleMaxPerSheet() == 4096 && b8.particleMaxPerSheet() == 2048
                 && b8.nexoraDisableWorldScans() && b8.nexoraReduceParticleCaps(),
                 "MoreCulling / ParticleCore / Nexora thresholds");
@@ -537,8 +566,10 @@ public final class W00tUnitTest {
                 "steady local batch cap increases after warmup batches");
         assertTrue(ChunkBootPacer.localBatchCap(0, 1.0f) == ChunkBootPacer.LOCAL_WARMUP_BATCH_CAP,
                 "warmup ignores client rate");
-        assertTrue(ChunkBootPacer.localBatchCap(ChunkBootPacer.LOCAL_WARMUP_BATCHES, 6.2f) == 7,
+        assertTrue(ChunkBootPacer.localBatchCap(ChunkBootPacer.LOCAL_WARMUP_BATCHES, 2.4f) == 3,
                 "steady cap follows client-reported rate");
+        assertTrue(ChunkBootPacer.localBatchCap(ChunkBootPacer.LOCAL_WARMUP_BATCHES, 6.2f) == ChunkBootPacer.LOCAL_STEADY_BATCH_CAP,
+                "steady cap clamps high client rate");
         assertTrue(ChunkBootPacer.localBatchCap(ChunkBootPacer.LOCAL_WARMUP_BATCHES, 0.01f) == ChunkBootPacer.LOCAL_STEADY_MIN_BATCH,
                 "steady cap has a floor so a teleport backlog never stalls");
         assertTrue(ChunkBootPacer.localBatchCap(ChunkBootPacer.LOCAL_WARMUP_BATCHES, 64f) == ChunkBootPacer.LOCAL_STEADY_BATCH_CAP,
@@ -555,6 +586,57 @@ public final class W00tUnitTest {
                 "warmup floors desired chunks per tick");
         assertTrue(ChunkBootPacer.effectiveDesiredChunks(2.5f, false) == 2.5f,
                 "post-warmup uses raw desired chunks");
+    }
+
+    private static void testTeleportBurstGuard() {
+        TeleportBurstGuard.onWorldChange();
+        long t0 = 10_000_000_000L;
+        assertTrue(!TeleportBurstGuard.isActive(t0), "guard starts inactive");
+        TeleportBurstGuard.onTeleport(5.0, t0);
+        assertTrue(!TeleportBurstGuard.isActive(t0 + 1_000_000L), "short teleport does not arm burst guard");
+        TeleportBurstGuard.onTeleport(40.0, t0);
+        assertTrue(TeleportBurstGuard.isActive(t0 + 100_000_000L), "pearl teleport arms burst guard");
+        assertTrue(TeleportBurstGuard.isInitialQuiet(t0 + 100_000_000L), "initial quiet window active right after tp");
+        assertTrue(!TeleportBurstGuard.isInitialQuiet(t0 + TeleportBurstGuard.INITIAL_QUIET_NS + 1L),
+                "initial quiet window ends after 350 ms");
+        assertTrue(TeleportBurstGuard.isActive(t0 + TeleportBurstGuard.INITIAL_QUIET_NS + 1L),
+                "burst guard remains active after initial quiet window");
+        assertTrue(!TeleportBurstGuard.isActive(t0 + TeleportBurstGuard.BURST_DURATION_NS + 1L),
+                "burst guard expires cleanly");
+        TeleportBurstGuard.onTeleport(50.0, t0);
+        TeleportBurstGuard.onWorldChange();
+        assertTrue(!TeleportBurstGuard.isActive(t0 + 1L), "world change clears burst guard");
+    }
+
+    private static void testXaeroThrottlePolicy() {
+        assertTrue(XaeroThrottlePolicy.worldMapBackgroundHz(W00tProfile.PERFORMANCE, false, false, false) == 8,
+                "PERFORMANCE world map Hz is 8");
+        assertTrue(XaeroThrottlePolicy.worldMapBackgroundHz(W00tProfile.BALANCED, false, false, false) == 12,
+                "BALANCED world map Hz is 12");
+        assertTrue(XaeroThrottlePolicy.worldMapBackgroundHz(W00tProfile.ULTRA_SAFE, false, false, false) == 20,
+                "ULTRA_SAFE world map Hz is 20");
+        assertTrue(XaeroThrottlePolicy.worldMapBackgroundHz(W00tProfile.ULTRA_SAFE, true, false, false) == 8,
+                "warmup caps world map Hz at 8");
+        assertTrue(XaeroThrottlePolicy.worldMapBackgroundHz(W00tProfile.PERFORMANCE, false, true, false) == 4,
+                "teleport burst caps world map Hz at 4");
+
+        assertTrue(XaeroThrottlePolicy.minimapWriterHz(W00tProfile.PERFORMANCE, false, false, false) == 20,
+                "PERFORMANCE minimap writer Hz is 20");
+        assertTrue(XaeroThrottlePolicy.minimapWriterHz(W00tProfile.BALANCED, false, false, false) == 20,
+                "BALANCED minimap writer Hz is 20");
+        assertTrue(XaeroThrottlePolicy.minimapWriterHz(W00tProfile.ULTRA_SAFE, false, false, false) == 30,
+                "ULTRA_SAFE minimap writer Hz is 30");
+        assertTrue(XaeroThrottlePolicy.minimapWriterHz(W00tProfile.ULTRA_SAFE, false, false, true) == 8,
+                "unfocused caps minimap writer Hz at 8");
+        assertTrue(XaeroThrottlePolicy.minimapWriterHz(W00tProfile.BALANCED, false, true, false) == 4,
+                "teleport burst caps minimap writer Hz at 4");
+
+        long base = 1_000_000_000L;
+        assertTrue(!XaeroThrottlePolicy.shouldSkipInterval(0L, base, 20), "first run is never skipped");
+        assertTrue(XaeroThrottlePolicy.shouldSkipInterval(base, base + 10_000_000L, 20),
+                "10ms interval skipped at 20Hz");
+        assertTrue(!XaeroThrottlePolicy.shouldSkipInterval(base, base + 55_000_000L, 20),
+                "55ms interval allowed at 20Hz");
     }
 
     private static void testRenderLightCache() {
@@ -644,6 +726,25 @@ public final class W00tUnitTest {
                 "projectile renders at 100 blocks");
         assertTrue(!ProjectileVisibility.shouldExtendProjectileRender(true, 20, 170.0 * 170.0),
                 "projectile beyond 160-block render floor not forced");
+        assertTrue(!ProjectileVisibility.shouldExtendProjectileRender(false, true, 25, 100.0),
+                "grounded arrows are not extended to 160 blocks");
+        assertTrue(ProjectileVisibility.shouldExtendProjectileRender(false, false, 25, 100.0 * 100.0),
+                "flying arrows still extend render distance");
+        assertTrue(!ProjectileVisibility.shouldCullGroundedArrow(40.0 * 40.0, 48.0),
+                "grounded arrow within 48 blocks kept");
+        assertTrue(ProjectileVisibility.shouldCullGroundedArrow(50.0 * 50.0, 48.0),
+                "grounded arrow beyond 48 blocks culled");
+
+        assertTrue(!ProjectileVisibility.shouldSkipProjectileParticle(10.0 * 10.0, 48.0, 1, false),
+                "close projectile particle kept");
+        assertTrue(!ProjectileVisibility.shouldSkipProjectileParticle(30.0 * 30.0, 48.0, 2, false),
+                "mid-range even tick particle kept");
+        assertTrue(ProjectileVisibility.shouldSkipProjectileParticle(30.0 * 30.0, 48.0, 3, false),
+                "mid-range odd tick particle thinned");
+        assertTrue(ProjectileVisibility.shouldSkipProjectileParticle(50.0 * 50.0, 48.0, 2, false),
+                "far projectile particle culled");
+        assertTrue(ProjectileVisibility.shouldSkipProjectileParticle(10.0 * 10.0, 48.0, 2, true),
+                "teleport burst culls projectile particles beyond 8 blocks");
     }
 
     private static void testAudioCullingHelper() {
@@ -782,6 +883,327 @@ public final class W00tUnitTest {
                 "minimum 4096 floor respected for small framebuffers");
         assertTrue(PipBoundsSanitizer.computeSafeMaxDimension(0, 0, 0) == PipBoundsSanitizer.DEFAULT_MAX_TEXTURE_SIZE,
                 "missing device/window dimensions fall back to default max texture size");
+    }
+
+    private static void testTeleportCameraTransition() {
+        TeleportCameraTransition.setEnabled(true);
+        TeleportCameraTransition.onWorldChange();
+
+        assertTrue(TeleportCameraTransition.ease(0.0) == 0.0, "ease(0) == 0");
+        assertTrue(TeleportCameraTransition.ease(1.0) == 1.0, "ease(1) == 1");
+        assertTrue(Math.abs(TeleportCameraTransition.ease(0.5) - 0.6875) < 1e-6, "ease(0.5) == 0.6875");
+        double prev = -1.0;
+        for (int i = 0; i <= 20; i++) {
+            double v = TeleportCameraTransition.ease(i / 20.0);
+            assertTrue(v >= prev, "ease is monotonically non-decreasing");
+            prev = v;
+        }
+        assertTrue(TeleportCameraTransition.normalizedVelocity(0.0) == 0.0
+                && TeleportCameraTransition.normalizedVelocity(1.0) == 0.0
+                && Math.abs(TeleportCameraTransition.normalizedVelocity(1.0 / 3.0) - 1.0) < 1e-6,
+                "normalizedVelocity peaks at t=1/3 with value 1.0");
+        assertTrue(TeleportCameraTransition.computeFovBoost(1.0 / 3.0, 40.0, 0.0) == 0.0f,
+                "fovEffectScale=0 disables FOV pulse");
+        assertTrue(TeleportCameraTransition.computeFovBoost(1.0 / 3.0, 40.0, 1.0) > 4.0f,
+                "positive FOV pulse mid-flight");
+
+        long shortDur = TeleportCameraTransition.computeDurationNs(4.0);
+        long midDur = TeleportCameraTransition.computeDurationNs(36.0);
+        long longDur = TeleportCameraTransition.computeDurationNs(400.0);
+        assertTrue(shortDur < midDur && midDur < longDur, "duration grows with distance");
+        assertTrue(longDur == Math.round(TeleportCameraTransition.MAX_DURATION_MS * 1_000_000.0),
+                "long teleport duration clamped to MAX_DURATION_MS");
+
+        long t0 = 10_000_000_000L;
+        assertTrue(!TeleportCameraTransition.beginTeleport(
+                        101, 7, 10, true,
+                        0, 65.62, 0,
+                        0, 64, 0,
+                        40, 64, 0, 1.62,
+                        0f, 0f, 0f, 0f, 12, t0),
+                "teleport suppressed before camera is marked ready after world change");
+
+        TeleportCameraTransition.markCameraReady(101, 7, 1);
+        assertTrue(!TeleportCameraTransition.beginTeleport(
+                        101, 7, 10, true,
+                        0, 65.62, 0,
+                        0, 64, 0,
+                        40, 64, 0, 1.62,
+                        0f, 0f, 0f, 0f, 12, t0),
+                "tickCount < 2 does not arm cameraReady");
+
+        TeleportCameraTransition.markCameraReady(101, 7, 5);
+
+        assertTrue(!TeleportCameraTransition.beginTeleport(
+                        101, 7, 20, true,
+                        0, 65.62, 0,
+                        0, 64, 0,
+                        1.2, 64, 0, 1.62,
+                        0f, 0f, 0f, 0f, 12, t0),
+                "small setback < 2 blocks ignored");
+
+        assertTrue(!TeleportCameraTransition.beginTeleport(
+                        101, 7, 20, true,
+                        0, 65.62, 0,
+                        0, 64, 0,
+                        2000, 64, 0, 1.62,
+                        0f, 0f, 0f, 0f, 12, t0),
+                "extreme 2000-block jump beyond max glide distance skipped");
+
+        assertTrue(TeleportCameraTransition.beginTeleport(
+                        101, 7, 20, true,
+                        0.0, 65.62, 0.0,
+                        0.0, 64.0, 0.0,
+                        36.0, 70.0, 0.0, 1.62,
+                        45.0f, 10.0f, 45.0f, 10.0f, 12, t0),
+                "valid 36-block teleport starts transition");
+        assertTrue(TeleportCameraTransition.isActive(), "transition is active");
+        assertTrue(!TeleportCameraTransition.hasRotationOverride(), "unchanged rotation keeps mouse free");
+
+        double[] outPos = new double[3];
+        float[] outRot = new float[2];
+        long dur36 = TeleportCameraTransition.computeDurationNs(Math.sqrt(36.0 * 36.0 + 6.0 * 6.0));
+        assertTrue(TeleportCameraTransition.sampleFrame(
+                        101, 7,
+                        36.0, 71.62, 0.0,
+                        50.0f, 12.0f, false, 1.0,
+                        t0 + dur36 / 2L, outPos, outRot),
+                "midpoint frame samples active transition");
+        assertTrue(Math.abs(outPos[0] - 36.0 * 0.6875) < 0.05, "midpoint X matches asymmetric ease");
+        assertTrue(Math.abs(outRot[0] - 50.0f) < 1e-4f && Math.abs(outRot[1] - 12.0f) < 1e-4f,
+                "live mouse look preserved during glide");
+        assertTrue(TeleportCameraTransition.applyFovBoost(70.0f) > 70.0f, "FOV pulse applied mid-flight");
+
+        Vec3 listener = TeleportCameraTransition.resolveAudioListenerPos(new Vec3(outPos[0], outPos[1], outPos[2]));
+        assertTrue(Math.abs(listener.x - 36.0) < 1e-6 && Math.abs(listener.y - 71.62) < 1e-6,
+                "audio listener stays anchored at destination while camera glides");
+
+        double chainedStartX = outPos[0];
+        long tChain = t0 + dur36 / 2L;
+        assertTrue(TeleportCameraTransition.beginTeleport(
+                        101, 7, 25, true,
+                        36.0, 71.62, 0.0,
+                        36.0, 70.0, 0.0,
+                        36.0, 70.0, 30.0, 1.62,
+                        170.0f, 0.0f, -170.0f, 20.0f, 12, tChain),
+                "chained teleport starts smoothly mid-flight");
+        assertTrue(TeleportCameraTransition.hasRotationOverride(), "forced rotation jump activates rotation smoothing");
+        assertTrue(TeleportCameraTransition.sampleFrame(
+                        101, 7,
+                        36.0, 71.62, 30.0,
+                        -170.0f, 20.0f, false, 1.0,
+                        tChain, outPos, outRot),
+                "chained teleport starts at t=0 without snapping");
+        assertTrue(Math.abs(outPos[0] - chainedStartX) < 0.05,
+                "chained teleport preserves previous interpolated X with zero snap");
+        assertTrue(Math.abs(TeleportCameraTransition.wrapDegrees(outRot[0] - 170.0f)) < 0.05f,
+                "rotation wrap takes shortest arc across +-180 boundary");
+
+        assertTrue(!TeleportCameraTransition.sampleFrame(
+                        101, 7,
+                        36.0, 71.62, 30.0,
+                        -170.0f, 20.0f, false, 1.0,
+                        tChain + 2_000_000_000L, outPos, outRot),
+                "transition completes cleanly after duration");
+        assertTrue(!TeleportCameraTransition.isActive(), "inactive after completion");
+        assertTrue(TeleportCameraTransition.applyFovBoost(70.0f) == 70.0f, "FOV boost returns to 0");
+
+        assertTrue(TeleportCameraTransition.beginTeleport(
+                        101, 7, 30, true,
+                        0.0, 65.62, 0.0,
+                        0.0, 64.0, 0.0,
+                        20.0, 64.0, 0.0, 1.62,
+                        0f, 0f, 0f, 0f, 12, tChain + 3_000_000_000L),
+                "start transition for mismatch check");
+        assertTrue(!TeleportCameraTransition.sampleFrame(
+                        202, 7,
+                        20.0, 65.62, 0.0,
+                        0f, 0f, false, 1.0,
+                        tChain + 3_050_000_000L, outPos, outRot),
+                "dimension change cancels transition immediately");
+        assertTrue(!TeleportCameraTransition.isActive(), "cancelled after level mismatch");
+
+        TeleportCameraTransition.setEnabled(false);
+        assertTrue(!TeleportCameraTransition.beginTeleport(
+                        101, 7, 35, true,
+                        0.0, 65.62, 0.0,
+                        0.0, 64.0, 0.0,
+                        20.0, 64.0, 0.0, 1.62,
+                        0f, 0f, 0f, 0f, 12, tChain + 4_000_000_000L),
+                "disabled toggle skips transitions");
+        TeleportCameraTransition.setEnabled(true);
+        TeleportCameraTransition.onWorldChange();
+    }
+
+    private static void testProjectilePredictionState() {
+        ProjectilePredictionState state = new ProjectilePredictionState();
+        int id1 = state.allocateId();
+        int id2 = state.allocateId();
+        assertTrue(ProjectilePredictionState.isPredictedId(id1) && ProjectilePredictionState.isPredictedId(id2),
+                "predicted projectile IDs live in disjoint negative pool");
+        assertTrue(id1 <= -100_000 && id1 >= -2_000_000 && id1 != id2,
+                "predicted projectile IDs avoid PearlOptimizer (-1..-9999) and Cushion (-2.1M..-3M)");
+
+        long t0 = 10_000_000_000L;
+        state.register(id1, "minecraft:snowball", 0.0, 65.5, 0.0, 0.0, 0.0, 1.5, false, t0, 100L);
+        ProjectilePredictionState.MatchResult throwableMatch = state.matchServerSpawn(
+                501, "minecraft:snowball", 0.2, 65.5, 0.4, 1.0, 0.0, 0.0, 1.5,
+                t0 + 40_000_000L, 101L
+        );
+        assertTrue(throwableMatch.outcome() == ProjectilePredictionState.MatchOutcome.HIDE_SERVER_KEEP_PREDICTED
+                        && throwableMatch.predictedId() == id1,
+                "throwable matches server entity and keeps predicted entity visible");
+        assertTrue(state.shouldHideServerEntity(501), "matched server throwable hidden");
+
+        assertTrue(state.onPredictedHit(id1, 105L), "predicted throwable hit removes predicted entry");
+        assertTrue(state.shouldHideServerEntity(501),
+                "server throwable stays hidden briefly after predicted hit to prevent trailing flash");
+
+        state.register(id2, "minecraft:arrow", 0.0, 65.5, 0.0, 0.0, 0.0, 3.0, true, t0, 100L);
+        ProjectilePredictionState.MatchResult lowPingArrow = state.matchServerSpawn(
+                502, "minecraft:arrow", 0.1, 65.5, 0.2, 1.0, 0.0, 0.0, 3.0,
+                t0 + 20_000_000L, 101L
+        );
+        assertTrue(lowPingArrow.outcome() == ProjectilePredictionState.MatchOutcome.SWAP_TO_SERVER_NOW
+                        && lowPingArrow.predictedId() == id2,
+                "persistent arrow within 2.5m swaps immediately to server entity");
+        assertTrue(!state.shouldHideServerEntity(502), "swapped persistent arrow is not hidden");
+
+        int id3 = state.allocateId();
+        state.register(id3, "minecraft:arrow", 0.0, 65.5, 0.0, 0.0, 0.0, 3.0, true, t0, 100L);
+        ProjectilePredictionState.MatchResult highPingArrow = state.matchServerSpawn(
+                503, "minecraft:arrow", 0.1, 65.5, 0.2, 16.0, 0.0, 0.0, 3.0,
+                t0 + 80_000_000L, 102L
+        );
+        assertTrue(highPingArrow.outcome() == ProjectilePredictionState.MatchOutcome.BIND_SHORT_HANDOFF
+                        && highPingArrow.predictedId() == id3,
+                "far persistent arrow binds short handoff");
+        assertTrue(state.shouldHideServerEntity(503), "bound high-ping arrow hidden during handoff");
+        assertTrue(state.onPredictedHit(id3, 104L), "predicted hit on persistent arrow removes prediction");
+        assertTrue(!state.shouldHideServerEntity(503), "persistent server arrow unhides on predicted hit");
+
+        int id4 = state.allocateId();
+        state.register(id4, "minecraft:egg", 10.0, 65.0, 10.0, 1.0, 0.0, 0.0, false, t0, 200L);
+        IntArrayList expired = new IntArrayList();
+        state.collectExpired(200L + ProjectilePredictionState.UNCONFIRMED_TTL_TICKS, expired);
+        assertTrue(expired.size() == 1 && expired.getInt(0) == id4, "unconfirmed prediction expires after TTL");
+        assertTrue(state.activeCount() == 0, "state clean after expiry");
+    }
+
+    private static void testCushionGeometryAndPrediction() {
+        assertTrue(CushionGeometry.isSingleColumnAligned(10.0, 64.0, 10.0, 11.0, 64.25, 11.0),
+                "grid-aligned 1x0.25x1 cushion is single-column aligned");
+        assertTrue(!CushionGeometry.isSingleColumnAligned(10.2, 64.0, 10.0, 11.2, 64.25, 11.0),
+                "cushion straddling X boundary is not single-column aligned");
+        assertTrue(CushionGeometry.canSkipCachedSurvivalCheck(true, true, true, true, true, false, 3),
+                "cached survival check skippable when states unchanged and within refresh budget");
+        assertTrue(!CushionGeometry.canSkipCachedSurvivalCheck(true, true, true, false, true, false, 1),
+                "changed below block invalidates cache");
+        assertTrue(!CushionGeometry.canSkipCachedSurvivalCheck(true, true, true, true, false, false, 1),
+                "non-empty fluid invalidates cache");
+        assertTrue(!CushionGeometry.canSkipCachedSurvivalCheck(true, true, true, true, true, false, 4),
+                "periodic full refresh triggers every 4 check intervals");
+
+        CushionPredictionState state = new CushionPredictionState();
+        int predId = state.allocateId();
+        assertTrue(CushionPredictionState.isPredictedId(predId), "cushion ID in -2.1M..-3M pool");
+        long t0 = 20_000_000_000L;
+        state.registerPlaced(predId, 5.5, 65.0, 5.5, t0, 100L);
+        state.queuePendingSit(5.5, 65.0, 5.5, 0, t0 + 30_000_000L);
+
+        assertTrue(state.matchServerSpawn(5.5, 65.0, 5.5, t0 + 60_000_000L) == predId,
+                "server cushion spawn reconciles placed prediction");
+        assertTrue(state.consumePendingSit(5.5, 65.0, 5.5, t0 + 60_000_000L) == 0,
+                "pending sit replays on matching server cushion");
+        assertTrue(state.consumePendingSit(5.5, 65.0, 5.5, t0 + 65_000_000L) == -1,
+                "pending sit consumed only once");
+
+        state.markServerBroken(777, 100L);
+        assertTrue(state.isPredictedBroken(777), "broken server cushion marked hidden");
+        state.collectExpired(100L + CushionPredictionState.BREAK_TTL_TICKS, t0 + 2_000_000_000L, new IntArrayList());
+        assertTrue(!state.isPredictedBroken(777), "rejected cushion break rolls back after TTL");
+    }
+
+    private static void testAnchorPredictionAndSoundDedup() {
+        assertTrue(AnchorWaterCheck.shouldPredictDetonation(true, false, 1, true),
+                "Overworld/End charged anchor predicts detonation");
+        assertTrue(!AnchorWaterCheck.shouldPredictDetonation(false, false, 4, true),
+                "Nether anchor NEVER predicts detonation even when client env attribute defaults to false");
+        assertTrue(!AnchorWaterCheck.shouldPredictDetonation(true, true, 4, true),
+                "anchor where RESPAWN_ANCHOR_WORKS=true never predicts detonation");
+        assertTrue(!AnchorWaterCheck.shouldPredictDetonation(true, false, 0, true),
+                "uncharged anchor does not predict detonation");
+
+        AnchorPredictionState anchorState = new AnchorPredictionState();
+        long t0 = 30_000_000_000L;
+        anchorState.recordDetonation(10.5, 64.5, 10.5, t0);
+        assertTrue(anchorState.consumeMatchingServerExplosion(10.6, 64.5, 10.4, t0 + 100_000_000L),
+                "matching server explosion deduplicated");
+        assertTrue(!anchorState.consumeMatchingServerExplosion(10.6, 64.5, 10.4, t0 + 120_000_000L),
+                "dedup slot consumed once");
+
+        for (int i = 0; i < 4; i++) {
+            assertTrue(!anchorState.shouldThrottleExplosionBurst(500L, 4),
+                    "first 4 explosion bursts allowed per tick");
+        }
+        assertTrue(anchorState.shouldThrottleExplosionBurst(500L, 4),
+                "5th explosion burst in same tick throttled");
+        assertTrue(!anchorState.shouldThrottleExplosionBurst(501L, 4),
+                "explosion burst budget resets on next tick");
+
+        for (int i = 0; i < 4; i++) {
+            assertTrue(anchorState.tryAcquireAnimateTick(500L, 4), "anchor ambient tick within cap");
+        }
+        assertTrue(!anchorState.tryAcquireAnimateTick(500L, 4), "anchor ambient tick capped per tick");
+
+        ClientSoundDedup.clear();
+        ClientSoundDedup.record("minecraft:entity.cushion.place", 10.5, 64.0, 10.5, t0, 500_000_000L);
+        assertTrue(ClientSoundDedup.shouldSuppress("minecraft:entity.cushion.place", 10.8, 64.1, 10.2, t0 + 50_000_000L),
+                "duplicate predicted sound suppressed within radius and window");
+        assertTrue(!ClientSoundDedup.shouldSuppress("minecraft:entity.cushion.place", 10.8, 64.1, 10.2, t0 + 60_000_000L),
+                "sound dedup entry consumed after single suppression");
+        ClientSoundDedup.record("minecraft:entity.cushion.break", 0.0, 64.0, 0.0, t0, 100_000_000L);
+        assertTrue(!ClientSoundDedup.shouldSuppress("minecraft:entity.cushion.break", 0.0, 64.0, 0.0, t0 + 200_000_000L),
+                "expired sound dedup entry ignored");
+    }
+
+    private static void testPacketBudgetAndXaeroWriterCap() {
+        assertTrue(PacketDrainBudget.budgetNs(W00tProfile.PERFORMANCE, 32, 0) == 4_000_000L,
+                "PERFORMANCE packet drain base budget is 4 ms");
+        assertTrue(PacketDrainBudget.budgetNs(W00tProfile.BALANCED, 32, 0) == 6_000_000L,
+                "BALANCED packet drain base budget is 6 ms");
+        assertTrue(PacketDrainBudget.budgetNs(W00tProfile.ULTRA_SAFE, 32, 0) == 12_000_000L,
+                "ULTRA_SAFE packet drain base budget is 12 ms");
+        assertTrue(PacketDrainBudget.budgetNs(W00tProfile.PERFORMANCE, 256, 0) == 8_000_000L,
+                "backlog >= 256 escalates packet drain budget to 8 ms");
+        assertTrue(PacketDrainBudget.budgetNs(W00tProfile.PERFORMANCE, 512, 0) == 14_000_000L,
+                "backlog >= 512 escalates packet drain budget to 14 ms");
+        assertTrue(PacketDrainBudget.budgetNs(W00tProfile.PERFORMANCE, 10, 4) == 8_000_000L,
+                "4 consecutive deferrals escalate packet drain budget to 8 ms");
+        assertTrue(PacketDrainBudget.budgetNs(W00tProfile.PERFORMANCE, 10, 8) == 14_000_000L,
+                "8 consecutive deferrals escalate packet drain budget to 14 ms");
+        assertTrue(!PacketDrainBudget.shouldDefer(0, 5_000_000L, 4_000_000L),
+                "packet drain never defers before processing at least 1 packet");
+        assertTrue(PacketDrainBudget.shouldDefer(1, 4_000_000L, 4_000_000L),
+                "packet drain defers after >= 1 packet once budget exhausted");
+
+        assertTrue(XaeroThrottlePolicy.worldMapWriterMaxDeltaMs(W00tProfile.PERFORMANCE, false, false) == 10L,
+                "PERFORMANCE writer max delta is 10 ms");
+        assertTrue(XaeroThrottlePolicy.worldMapWriterMaxDeltaMs(W00tProfile.BALANCED, false, false) == 16L,
+                "BALANCED writer max delta is 16 ms");
+        assertTrue(XaeroThrottlePolicy.worldMapWriterMaxDeltaMs(W00tProfile.ULTRA_SAFE, false, false) == 25L,
+                "ULTRA_SAFE writer max delta is 25 ms");
+        assertTrue(XaeroThrottlePolicy.worldMapWriterMaxDeltaMs(W00tProfile.ULTRA_SAFE, true, false) == 6L,
+                "warmup writer max delta caps to 6 ms");
+        assertTrue(XaeroThrottlePolicy.clampLastWriteMs(-1L, 1_000L, 10L) == -1L,
+                "uninitialized lastWrite sentinel preserved");
+        assertTrue(XaeroThrottlePolicy.clampLastWriteMs(800L, 1_000L, 10L) == 990L,
+                "stale lastWrite clamped to now - maxDeltaMs");
+        assertTrue(XaeroThrottlePolicy.clampLastWriteMs(995L, 1_000L, 10L) == 995L,
+                "recent lastWrite untouched");
+
+        assertTrue(!TeleportFrameProbe.isEnabled(),
+                "TeleportFrameProbe disabled by default without debugStats or system property");
     }
 
     private static void assertTrue(boolean cond, String msg) {

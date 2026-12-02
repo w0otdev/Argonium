@@ -14,7 +14,8 @@ public enum W00tProfile {
             256, 0.002f,
             64, 1.25, 0.5, 10, 5, 8,
             true, 20, 20, 64,
-            256, 6, 9.0
+            256, 6, 9.0,
+            40.0, 48.0, 48.0, 24.0, 8
     ),
     PERFORMANCE(
             "Performance",
@@ -29,7 +30,8 @@ public enum W00tProfile {
             256, 0.005f,
             64, 1.5, 0.75, 15, 8, 6,
             true, 30, 30, 48,
-            160, 8, 12.25
+            160, 8, 12.25,
+            28.0, 32.0, 32.0, 16.0, 4
     ),
     ULTRA_SAFE(
             "Vanilla Parity (Zero Visual Loss)",
@@ -44,7 +46,8 @@ public enum W00tProfile {
             256, 0.001f,
             64, 1.0, 0.25, 6, 4, 12,
             false, 20, 15, 96,
-            512, 4, 6.25
+            512, 4, 6.25,
+            64.0, 160.0, 128.0, 64.0, 64
     );
 
     public final String displayName;
@@ -96,6 +99,11 @@ public enum W00tProfile {
     public final int maxFluidTicksPerChunk;
     public final int pickupFailCooldown;
     public final double dropPreMergeRadiusSq;
+    public final double cushionMaxDist;
+    public final double groundedArrowMaxDist;
+    public final double projectileParticleMaxDist;
+    public final double anchorParticleMaxDist;
+    public final int anchorAmbientPerTickCap;
 
     W00tProfile(
             String displayName,
@@ -139,7 +147,12 @@ public enum W00tProfile {
             int maxFallingPerChunk,
             int maxFluidTicksPerChunk,
             int pickupFailCooldown,
-            double dropPreMergeRadiusSq
+            double dropPreMergeRadiusSq,
+            double cushionMaxDist,
+            double groundedArrowMaxDist,
+            double projectileParticleMaxDist,
+            double anchorParticleMaxDist,
+            int anchorAmbientPerTickCap
     ) {
         this.displayName = displayName;
         this.description = description;
@@ -183,6 +196,11 @@ public enum W00tProfile {
         this.maxFluidTicksPerChunk = maxFluidTicksPerChunk;
         this.pickupFailCooldown = pickupFailCooldown;
         this.dropPreMergeRadiusSq = dropPreMergeRadiusSq;
+        this.cushionMaxDist = cushionMaxDist;
+        this.groundedArrowMaxDist = groundedArrowMaxDist;
+        this.projectileParticleMaxDist = projectileParticleMaxDist;
+        this.anchorParticleMaxDist = anchorParticleMaxDist;
+        this.anchorAmbientPerTickCap = anchorAmbientPerTickCap;
     }
 
     public String displayName() {

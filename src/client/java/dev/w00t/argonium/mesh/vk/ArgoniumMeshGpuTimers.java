@@ -404,7 +404,10 @@ public final class ArgoniumMeshGpuTimers {
 
     private static boolean enabled() {
         String p = System.getProperty(PROPERTY);
-        return p == null || Boolean.parseBoolean(p);
+        if (p != null) {
+            return Boolean.parseBoolean(p);
+        }
+        return capturing || ArgoniumMeshConfig.debugStatsEnabled() || dev.w00t.argonium.client.util.TeleportFrameProbe.isEnabled();
     }
 
     private static boolean createPool() {

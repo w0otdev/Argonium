@@ -6,8 +6,9 @@ public final class ChunkBootPacer {
     public static final float WARMUP_MIN_DESIRED_CHUNKS_PER_TICK = 12.0f;
     public static final float LOCAL_INITIAL_DESIRED_CHUNKS = 24.0f;
     public static final int LOCAL_INITIAL_MAX_UNACKED = 4;
+    public static final int LOCAL_STEADY_MAX_UNACKED = 2;
     public static final int LOCAL_WARMUP_BATCH_CAP = 24;
-    public static final int LOCAL_STEADY_BATCH_CAP = 40;
+    public static final int LOCAL_STEADY_BATCH_CAP = 4;
     public static final int LOCAL_WARMUP_BATCHES = 10;
     /**
      * Steady-state floor per batch on a local connection. Low enough that the
@@ -35,6 +36,11 @@ public final class ChunkBootPacer {
      * feedback is what made a teleport (an ender pearl, /tp, a respawn) hitch hard: the whole
      * backlog of newly visible chunks arrived at 24-40 chunk packets per tick, all applied on the
      * render thread within one frame, twenty times a second, until the backlog drained.
+     *
+     * <p>The steady cap is small on purpose ({@link #LOCAL_STEADY_BATCH_CAP}): a whole batch is
+     * applied inside one frame, and the teleport probe measured 8-15 ms frames spent in packet
+     * handling at the old cap of 40. Eight per tick still drains a pearl's backlog in about a
+     * second while keeping each batch to a few milliseconds.
      */
     public static int localBatchCap(int batchesSent, float clientDesiredChunksPerTick) {
         if (isLocalWarmup(batchesSent)) {

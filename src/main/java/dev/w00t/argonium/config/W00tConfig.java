@@ -26,6 +26,7 @@ public final class W00tConfig {
     public boolean dynamicFps = true;
     public boolean audioOptimization = true;
     public boolean serverOptimizations = true;
+    public boolean clientPrediction = true;
     public boolean autoTuneModConfigs = true;
 
     public record CategoryOption(
@@ -71,6 +72,13 @@ public final class W00tConfig {
                     "Recipe/furnace/crafter cache, drop pre-merge, fluid/falling burst smoother, pickup & villager throttle, collision/arrow/sign opt",
                     c -> c.serverOptimizations,
                     (c, v) -> c.serverOptimizations = v
+            ),
+            new CategoryOption(
+                    "prediction",
+                    "Low-Latency Prediction",
+                    "Instant client-side prediction for projectiles, cushions, and respawn anchors on multiplayer servers",
+                    c -> c.clientPrediction,
+                    (c, v) -> c.clientPrediction = v
             ),
             new CategoryOption(
                     "autotune",
@@ -200,6 +208,22 @@ public final class W00tConfig {
         return serverOptimizations && !profile().strictVanillaParity;
     }
 
+    public boolean isClientPredictionEnabled() {
+        return clientPrediction && !profile().strictVanillaParity;
+    }
+
+    public boolean isProjectileOptEnabled() {
+        return serverOptimizations && !profile().strictVanillaParity;
+    }
+
+    public boolean isCushionOptEnabled() {
+        return serverOptimizations;
+    }
+
+    public boolean isRespawnAnchorOptEnabled() {
+        return serverOptimizations;
+    }
+
     public boolean isAutoTuneModConfigsEnabled() {
         return autoTuneModConfigs;
     }
@@ -243,6 +267,7 @@ public final class W00tConfig {
         this.dynamicFps = true;
         this.audioOptimization = true;
         this.serverOptimizations = true;
+        this.clientPrediction = true;
         this.autoTuneModConfigs = true;
         save();
         triggerAutoTuneIfRuntime();

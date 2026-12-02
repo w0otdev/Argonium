@@ -19,12 +19,13 @@ public final class W00tMod implements ModInitializer {
     @Override
     public void onInitialize() {
         W00tConfig cfg = W00tConfig.get();
-        LOGGER.info("[Argonium] Initialized (preset={}, client={}, fps={}, audio={}, server={}) | {}",
+        LOGGER.info("[Argonium] Initialized (preset={}, client={}, fps={}, audio={}, server={}, pred={}) | {}",
                 cfg.profile().name(),
                 cfg.clientRendering,
                 cfg.dynamicFps,
                 cfg.audioOptimization,
                 cfg.serverOptimizations,
+                cfg.clientPrediction,
                 W00tCompat.formatCompatBadge());
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
@@ -94,7 +95,7 @@ public final class W00tMod implements ModInitializer {
                                                     return 1;
                                                 }
                                                 ctx.getSource().sendFailure(Component.literal(
-                                                        "[Argonium] Unknown category: " + key + " (use client, mesh, fps, audio, server, autotune)"));
+                                                        "[Argonium] Unknown category: " + key + " (use client, mesh, fps, audio, server, prediction, autotune)"));
                                                 return 0;
                                             }))));
             dispatcher.register(root);

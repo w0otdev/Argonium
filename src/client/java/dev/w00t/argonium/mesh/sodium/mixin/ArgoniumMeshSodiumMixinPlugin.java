@@ -215,6 +215,11 @@ public final class ArgoniumMeshSodiumMixinPlugin implements IMixinConfigPlugin {
             // target, which exists only in Sodium's NeoForge jar.
             return this.sodiumPresent && resourcePresent(CONFIG_LOADER_FORGE_CLASS);
         }
+        if (mixinClassName != null
+                && (mixinClassName.endsWith(".SodiumTeleportPacerMixin")
+                || mixinClassName.endsWith(".SodiumChunkTrackerPacerMixin"))) {
+            return this.sodiumPresent;
+        }
         if (!this.apply) {
             return false;
         }

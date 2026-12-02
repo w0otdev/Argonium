@@ -64,7 +64,8 @@ public final class W00tMeshBridge {
     public static void openOptionsScreen() {
         Minecraft mc = Minecraft.getInstance();
         if (mc != null) {
-            mc.schedule(() -> mc.gui.setScreen(new W00tConfigScreen(mc.gui.screen())));
+            mc.schedule(() -> mc.gui.setScreen(
+                    dev.w00t.argonium.client.config.ArgoniumSettings.create(mc.gui.screen())));
         }
     }
 
@@ -85,6 +86,30 @@ public final class W00tMeshBridge {
                     : "STANDBY(" + ArgoniumMeshGate.backend() + ")");
         }
         return "MeshShader=" + state;
+    }
+
+    /** {@link #formatStatus()} in words a player can read, for the status screen. */
+    public static String friendlyStatus() {
+        if (W00tCompat.hasExternalMeshMod()) {
+            return "Handled by another mesh shader mod";
+        }
+        if (!W00tConfig.get().isMeshShaderTerrainEnabled()) {
+            return "Off";
+        }
+        if (!initialized) {
+            return "Starting up";
+        }
+        ArgoniumMeshGate.State state = ArgoniumMeshGate.state();
+        if (state == ArgoniumMeshGate.State.SODIUM_PRESENT) {
+            return ArgoniumMeshGate.sodiumAdapterArmed()
+                    ? "Active (mesh shaders + Sodium)"
+                    : "Standby (" + ArgoniumMeshGate.backend() + ")";
+        }
+        return switch (state.name()) {
+            case "VULKAN_MESH_SHADERS" -> "Active (mesh shaders)";
+            case "OPENGL" -> "Standby (needs Vulkan)";
+            default -> state.name().toLowerCase(java.util.Locale.ROOT).replace('_', ' ');
+        };
     }
 
     private static final class Services implements ArgoniumMeshPlatform.Services {

@@ -66,10 +66,13 @@ public final class ArgoniumMeshChunkRenderer extends ArgoniumMeshChunkRendererBa
         // own early-outs, so a pass that would be declined anyway never
         // pays for a suspension.
         if (oitStage == null && wantsDraw(pass)) {
+            dev.w00t.argonium.client.util.TeleportFrameProbe.meshBegin();
             try (MainPassSuspension suspended = MainPassSuspension.suspend(renderPass)) {
                 if (suspended != null && draw(matrices, renderLists, pass, camera, fog, atlasSampler)) {
                     return;
                 }
+            } finally {
+                dev.w00t.argonium.client.util.TeleportFrameProbe.meshEnd();
             }
         }
         if (pass != null && !pass.isTranslucent()) {

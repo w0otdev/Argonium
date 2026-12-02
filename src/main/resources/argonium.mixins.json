@@ -23,7 +23,11 @@
     "FluidTickBurstLimiterMixin",
     "LocalChunkSendPacerMixin",
     "ProjectileTrackingRangeMixin",
-    "EnderPearlTeleportFxMixin"
+    "EnderPearlTeleportFxMixin",
+    "AbstractArrowAccessor",
+    "ProjectileOwnerCheckOptMixin",
+    "CushionOptMixin",
+    "RespawnAnchorOptMixin"
   ],
   "injectors": {
     "defaultRequire": 1

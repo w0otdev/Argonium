@@ -35,6 +35,9 @@ public abstract class GroundedArrowOptMixin extends Projectile {
 
     @Inject(method = "tick", at = @At("HEAD"), cancellable = true)
     private void w00t$throttleGroundedArrowCheck(CallbackInfo ci) {
+        if (this.getId() < 0) {
+            return;
+        }
         W00tConfig cfg = W00tConfig.get();
         int interval = cfg.profile().arrowInterval;
         if (!cfg.isArrowOptEnabled() || interval <= 1) {

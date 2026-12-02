@@ -41,4 +41,46 @@ public final class ProjectileVisibility {
         }
         return distSq < MIN_PROJECTILE_RENDER_DIST_SQ;
     }
+
+    /**
+     * Extended check that avoids forcing grounded arrows (stuck in blocks) to 160-block visibility.
+     */
+    public static boolean shouldExtendProjectileRender(
+            boolean isThrowableOrWindOrEye,
+            boolean isGroundedArrow,
+            int tickCount,
+            double distSq
+    ) {
+        if (isGroundedArrow) {
+            return false;
+        }
+        return shouldExtendProjectileRender(isThrowableOrWindOrEye, tickCount, distSq);
+    }
+
+    /**
+     * Returns whether a grounded arrow is beyond the profile's grounded arrow render distance cap.
+     */
+    public static boolean shouldCullGroundedArrow(double distSq, double maxDist) {
+        return distSq > maxDist * maxDist;
+    }
+
+    /**
+     * Returns whether a projectile trail particle at {@code distSq} should be skipped based on
+     * distance, half-distance thinning, and active teleport burst guards.
+     */
+    public static boolean shouldSkipProjectileParticle(
+            double distSq,
+            double maxDist,
+            int tickCount,
+            boolean burstActive
+    ) {
+        if (burstActive && distSq > 64.0) {
+            return true;
+        }
+        if (distSq > maxDist * maxDist) {
+            return true;
+        }
+        double half = maxDist * 0.5;
+        return distSq > half * half && (tickCount & 1) != 0;
+    }
 }

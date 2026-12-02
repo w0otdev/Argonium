@@ -6,8 +6,14 @@ import dev.w00t.argonium.W00tMod;
 import dev.w00t.argonium.W00tStats;
 import dev.w00t.argonium.client.config.W00tConfigScreen;
 import dev.w00t.argonium.client.mesh.W00tMeshBridge;
+import dev.w00t.argonium.client.util.ClientAnchorPredictor;
+import dev.w00t.argonium.client.util.ClientCushionPredictor;
+import dev.w00t.argonium.client.util.ClientProjectilePredictor;
+import dev.w00t.argonium.client.util.ClientSoundDedup;
 import dev.w00t.argonium.client.util.HudCacheState;
 import dev.w00t.argonium.client.util.RenderLightCache;
+import dev.w00t.argonium.client.util.TeleportBurstGuard;
+import dev.w00t.argonium.client.util.TeleportCameraTransition;
 import dev.w00t.argonium.client.util.WorldJoinWarmup;
 import dev.w00t.argonium.config.CompanionConfigTuner;
 import dev.w00t.argonium.config.W00tConfig;
@@ -32,9 +38,23 @@ public final class W00tClientMod implements ClientModInitializer {
                 cfg.audioOptimization,
                 W00tCompat.formatCompatBadge());
 
-        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> WorldJoinWarmup.onWorldJoin());
+        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+            WorldJoinWarmup.onWorldJoin();
+            TeleportBurstGuard.onWorldChange();
+            TeleportCameraTransition.onWorldChange();
+            ClientProjectilePredictor.clear();
+            ClientCushionPredictor.clear();
+            ClientAnchorPredictor.clear();
+            ClientSoundDedup.clear();
+        });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
             WorldJoinWarmup.onWorldDisconnect();
+            TeleportBurstGuard.onWorldChange();
+            TeleportCameraTransition.onWorldChange();
+            ClientProjectilePredictor.clear();
+            ClientCushionPredictor.clear();
+            ClientAnchorPredictor.clear();
+            ClientSoundDedup.clear();
             RenderLightCache.clearAll();
         });
 
@@ -81,6 +101,28 @@ public final class W00tClientMod implements ClientModInitializer {
                                 mc.execute(() -> mc.gui.setScreen(new W00tConfigScreen(mc.gui.screen())));
                                 return 1;
                             }))
+                    .then(ClientCommands.literal("teleportcam")
+                            .executes(ctx -> {
+                                ctx.getSource().sendFeedback(Component.literal(
+                                        "[Argonium] Smooth Teleport Camera = "
+                                                + (TeleportCameraTransition.isEnabled() ? "ON" : "OFF")
+                                                + " (use /argonium-client teleportcam on|off)"));
+                                return 1;
+                            })
+                            .then(ClientCommands.literal("on")
+                                    .executes(ctx -> {
+                                        TeleportCameraTransition.setEnabled(true);
+                                        ctx.getSource().sendFeedback(Component.literal(
+                                                "[Argonium] Smooth Teleport Camera = ON"));
+                                        return 1;
+                                    }))
+                            .then(ClientCommands.literal("off")
+                                    .executes(ctx -> {
+                                        TeleportCameraTransition.setEnabled(false);
+                                        ctx.getSource().sendFeedback(Component.literal(
+                                                "[Argonium] Smooth Teleport Camera = OFF"));
+                                        return 1;
+                                    })))
                     .then(ClientCommands.literal("profile")
                             .then(ClientCommands.argument("preset", StringArgumentType.word())
                                     .suggests((ctx, builder) -> {

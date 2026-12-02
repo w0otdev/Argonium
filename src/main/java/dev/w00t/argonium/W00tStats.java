@@ -38,6 +38,18 @@ public final class W00tStats {
     public static final LongAdder chunkBatchSpikesIgnored = new LongAdder();
     public static final LongAdder fogBoundsSanitized = new LongAdder();
     public static final LongAdder pipBoundsSanitized = new LongAdder();
+    public static final LongAdder minimapWritesSkipped = new LongAdder();
+    public static final LongAdder xaeroBlockColorHits = new LongAdder();
+    public static final LongAdder litematicaIdleFramesSkipped = new LongAdder();
+    public static final LongAdder projectilePredictions = new LongAdder();
+    public static final LongAdder projectileOptSaved = new LongAdder();
+    public static final LongAdder cushionPredictions = new LongAdder();
+    public static final LongAdder cushionOptSaved = new LongAdder();
+    public static final LongAdder anchorPredictions = new LongAdder();
+    public static final LongAdder anchorOptSaved = new LongAdder();
+    public static final LongAdder packetDrainsPaced = new LongAdder();
+    public static final LongAdder worldMapWriteBurstsCapped = new LongAdder();
+    public static final LongAdder vcraftArmorSyncSkipped = new LongAdder();
 
     private W00tStats() {}
 
@@ -77,12 +89,25 @@ public final class W00tStats {
         chunkBatchSpikesIgnored.reset();
         fogBoundsSanitized.reset();
         pipBoundsSanitized.reset();
+        minimapWritesSkipped.reset();
+        xaeroBlockColorHits.reset();
+        litematicaIdleFramesSkipped.reset();
+        projectilePredictions.reset();
+        projectileOptSaved.reset();
+        cushionPredictions.reset();
+        cushionOptSaved.reset();
+        anchorPredictions.reset();
+        anchorOptSaved.reset();
+        packetDrainsPaced.reset();
+        worldMapWriteBurstsCapped.reset();
+        vcraftArmorSyncSkipped.reset();
     }
 
     public static String formatSummary() {
         return String.format(
                 "Argonium stats | UBO:%d HUD:%d Minimap:%d WMap:%d XCfg:%d EntCull:%d BECull:%d Shad:%d Tag:%d Layer:%d ItemMesh:%d Quads:%d Font:%d PartLight:%d PartSec:%d BELight:%d EntLight:%d CliMob:%d AnimTick:%d Audio:%d | "
-                        + "Recipe:%d FurnNeg:%d PreMerge:%d CollCap:%d Vill:%d Arrow:%d Path:%d Fluid:%d Fall:%d Pickup:%d BGAir:%d LocalChunkPace:%d BatchSpike:%d FogFix:%d PipFix:%d",
+                        + "Recipe:%d FurnNeg:%d PreMerge:%d CollCap:%d Vill:%d Arrow:%d Path:%d Fluid:%d Fall:%d Pickup:%d BGAir:%d LocalChunkPace:%d BatchSpike:%d FogFix:%d PipFix:%d MinimapW:%d XBlkCol:%d LiteSkip:%d | "
+                        + "ProjPred:%d ProjOpt:%d CushPred:%d CushOpt:%d AnchPred:%d AnchOpt:%d PktPace:%d WMapCap:%d VcArmor:%d",
                 uboPreallocated.sum(),
                 hudFramesReused.sum(),
                 minimapFramesReused.sum(),
@@ -117,7 +142,19 @@ public final class W00tStats {
                 localChunkBatchesPaced.sum(),
                 chunkBatchSpikesIgnored.sum(),
                 fogBoundsSanitized.sum(),
-                pipBoundsSanitized.sum()
+                pipBoundsSanitized.sum(),
+                minimapWritesSkipped.sum(),
+                xaeroBlockColorHits.sum(),
+                litematicaIdleFramesSkipped.sum(),
+                projectilePredictions.sum(),
+                projectileOptSaved.sum(),
+                cushionPredictions.sum(),
+                cushionOptSaved.sum(),
+                anchorPredictions.sum(),
+                anchorOptSaved.sum(),
+                packetDrainsPaced.sum(),
+                worldMapWriteBurstsCapped.sum(),
+                vcraftArmorSyncSkipped.sum()
         );
     }
 }

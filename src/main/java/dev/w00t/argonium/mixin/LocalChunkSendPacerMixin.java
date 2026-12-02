@@ -62,6 +62,15 @@ public abstract class LocalChunkSendPacerMixin {
             // flood of chunk packets applied on the render thread.
             if (ChunkBootPacer.isLocalWarmup(this.w00t$batchesSent)) {
                 this.desiredChunksPerTick = Math.max(this.desiredChunksPerTick, ChunkBootPacer.LOCAL_INITIAL_DESIRED_CHUNKS);
+            } else {
+                // Vanilla resets maxUnacknowledgedBatches to 10 on every ack, which lets the
+                // integrated server pile multiple batches into a single client frame during a
+                // teleport hiccup. On a local memory connection 2 in-flight batches keep latency
+                // zero without stacking packets into 9+ ms frames.
+                this.maxUnacknowledgedBatches = Math.min(
+                        this.maxUnacknowledgedBatches,
+                        ChunkBootPacer.LOCAL_STEADY_MAX_UNACKED
+                );
             }
         }
     }

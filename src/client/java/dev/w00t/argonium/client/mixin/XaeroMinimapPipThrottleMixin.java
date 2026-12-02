@@ -3,6 +3,7 @@ package dev.w00t.argonium.client.mixin;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import dev.w00t.argonium.W00tStats;
 import dev.w00t.argonium.client.util.MinimapThrottleState;
+import dev.w00t.argonium.client.util.TeleportBurstGuard;
 import dev.w00t.argonium.client.util.WorldJoinWarmup;
 import dev.w00t.argonium.config.W00tConfig;
 import net.minecraft.client.Minecraft;
@@ -58,7 +59,7 @@ public abstract class XaeroMinimapPipThrottleMixin<T extends MinimapPipRenderSta
                 && tex.getHeight(0) == height;
 
         int targetHz = cfg.profile().minimapRefreshHz;
-        if (WorldJoinWarmup.isWarmingUp()) {
+        if (WorldJoinWarmup.isWarmingUp() || TeleportBurstGuard.isActive()) {
             targetHz = Math.min(targetHz, 5);
         }
         Minecraft mc = Minecraft.getInstance();
