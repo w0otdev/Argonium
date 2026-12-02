@@ -1,11 +1,25 @@
 package dev.w00t.argonium;
 
+import dev.w00t.argonium.config.tuner.ModTweakCatalog;
+import dev.w00t.argonium.config.tuner.ModTweakSpec;
 import net.fabricmc.loader.api.FabricLoader;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 public final class W00tCompat {
+    private static final Set<String> CORE_BADGE_MOD_IDS = Set.of(
+            "lithium",
+            "entityculling",
+            "immediatelyfast",
+            "xaerominimap",
+            "bettergrass",
+            "my_totem_doll",
+            "immersive_optimization",
+            "explosionoverhaul",
+            "sodium"
+    );
     private static final String BETTERGRASS_SPRITE_CALC = "dev/ultimatchamp/bettergrass/util/SpriteCalculator.class";
     private static final String XAERO_MINIMAP_PIP = "xaero/hud/minimap/render/MinimapPipRenderer.class";
     private static final String XAERO_DYNAMIC_BUFFER = "xaero/lib/client/graphics/DynamicImmediateGpuBuffer.class";
@@ -244,6 +258,15 @@ public final class W00tCompat {
         if (hasExplosionOverhaul()) linked.add("ExplosionOverhaul");
         if (dev.w00t.argonium.config.W00tConfig.get().isMeshShaderTerrainEnabled() && !hasExternalMeshMod()) {
             linked.add(hasSodium() ? "MeshShader+Sodium" : "MeshShader");
+        }
+        int extraTuned = 0;
+        for (ModTweakSpec spec : ModTweakCatalog.loadedSpecs(W00tCompat::isLoaded)) {
+            if (!CORE_BADGE_MOD_IDS.contains(spec.id())) {
+                extraTuned++;
+            }
+        }
+        if (extraTuned > 0) {
+            linked.add(linked.isEmpty() ? "Tuned: " + extraTuned + " mods" : "+" + extraTuned + " tuned mods");
         }
         return linked.isEmpty() ? "Standalone" : "Compat: " + String.join(", ", linked);
     }

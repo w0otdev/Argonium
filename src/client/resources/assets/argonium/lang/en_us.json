@@ -315,7 +315,7 @@
   "argonium.settings.audio_optimization": "Sound Culling",
   "argonium.settings.audio_optimization.tooltip": "Skips sounds that are too far away or too quiet to hear before they take up a sound channel.",
   "argonium.settings.auto_tune": "Auto-Tune Other Mods",
-  "argonium.settings.auto_tune.tooltip": "Keeps the configs of Sodium, C2ME, ModernFix, Xaero's maps, ImmediatelyFast, EntityCulling, MoreCulling, Particle Core and Nexora in line with the selected preset. Runs again whenever the preset changes.",
+  "argonium.settings.auto_tune.tooltip": "Keeps the configs of 135+ popular mods (Sodium, C2ME, ModernFix, Iris, Distant Horizons, BadOptimizations, Xaero, Particle Core, Sound Physics, VMP & more) in line with the selected preset. Runs again whenever the preset changes.",
   "argonium.settings.open_status": "Status & Statistics",
   "argonium.settings.open_status.tooltip": "What Argonium is doing right now: the active renderer, detected mods, and how much work each optimization has saved.",
   "argonium.settings.open_terrain_expert": "Advanced Terrain Settings",

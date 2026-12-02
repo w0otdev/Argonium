@@ -27,6 +27,10 @@ import dev.w00t.argonium.client.util.XaeroThrottlePolicy;
 import dev.w00t.argonium.config.CompanionConfigTuner;
 import dev.w00t.argonium.config.W00tConfig;
 import dev.w00t.argonium.config.W00tProfile;
+import dev.w00t.argonium.config.tuner.ConfigFormatEditors;
+import dev.w00t.argonium.config.tuner.ModCategory;
+import dev.w00t.argonium.config.tuner.ModTweakCatalog;
+import dev.w00t.argonium.config.tuner.ModTweakSpec;
 import dev.w00t.argonium.util.AnchorWaterCheck;
 import dev.w00t.argonium.util.ChunkBootPacer;
 import dev.w00t.argonium.util.CushionGeometry;
@@ -44,8 +48,10 @@ import java.nio.file.Path;
 import java.time.MonthDay;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public final class W00tUnitTest {
     public static void main(String[] args) throws Exception {
@@ -74,7 +80,10 @@ public final class W00tUnitTest {
         testCushionGeometryAndPrediction();
         testAnchorPredictionAndSoundDedup();
         testPacketBudgetAndXaeroWriterCap();
-        System.out.println("[Argonium] All 25 unit test suites PASSED.");
+        testModTweakCatalogIntegrity();
+        testConfigFormatEditors();
+        testExpandedModTweakSuite();
+        System.out.println("[Argonium] All 28 unit test suites PASSED.");
     }
 
     private static void testConfigAndProfileRoundTrip() throws Exception {
@@ -1204,6 +1213,299 @@ public final class W00tUnitTest {
 
         assertTrue(!TeleportFrameProbe.isEnabled(),
                 "TeleportFrameProbe disabled by default without debugStats or system property");
+    }
+
+    private static void testModTweakCatalogIntegrity() {
+        assertTrue(ModTweakCatalog.count() >= 120,
+                "catalog supports >= 120 popular mods (got " + ModTweakCatalog.count() + ")");
+        assertTrue(CompanionConfigTuner.supportedModCount() == ModTweakCatalog.count(),
+                "CompanionConfigTuner.supportedModCount matches catalog");
+
+        Set<String> seenIds = new HashSet<>();
+        Map<ModCategory, Integer> counts = new EnumMap<>(ModCategory.class);
+        for (ModTweakSpec spec : ModTweakCatalog.all()) {
+            assertTrue(spec.id() != null && !spec.id().isBlank(), "spec id non-blank");
+            assertTrue(seenIds.add(spec.id()), "unique spec id: " + spec.id());
+            assertTrue(spec.modIds() != null && !spec.modIds().isEmpty(), "modIds non-empty for " + spec.id());
+            assertTrue(spec.displayName() != null && !spec.displayName().isBlank(), "displayName non-blank");
+            assertTrue(spec.summary() != null && !spec.summary().isBlank(), "summary non-blank");
+            assertTrue(spec.category() != null && spec.action() != null, "category & action non-null");
+            counts.merge(spec.category(), 1, Integer::sum);
+        }
+        for (ModCategory cat : ModCategory.values()) {
+            int count = counts.getOrDefault(cat, 0);
+            assertTrue(count >= 10, "category " + cat.key() + " has >= 10 mods (got " + count + ")");
+            assertTrue(ModCategory.parse(cat.key()) == cat, "ModCategory.parse(" + cat.key() + ")");
+        }
+    }
+
+    private static void testConfigFormatEditors() throws Exception {
+        Path dir = Files.createTempDirectory("argonium-editors-test");
+
+        Path jsonFile = dir.resolve("nested.json");
+        Files.writeString(jsonFile, """
+                {
+                  "outer": {
+                    "inner": {
+                      "flag": false,
+                      "count": 100
+                    }
+                  },
+                  "entities": {
+                    "minecraft:ender_pearl": true
+                  }
+                }
+                """);
+        var jRes = ConfigFormatEditors.editJson(jsonFile, "nested.json", root -> {
+            int c = 0;
+            c += ConfigFormatEditors.setPathBoolIfPresent(root, "outer.inner.flag", true);
+            c += ConfigFormatEditors.setPathIntIfPresent(root, "outer.inner.count", 42);
+            c += ConfigFormatEditors.setPathBoolIfPresent(root, "entities.minecraft:ender_pearl", false);
+            return c;
+        });
+        assertTrue(jRes.filesChanged() == 1 && jRes.keysChanged() == 3, "JSON nested edits applied");
+        assertTrue(Files.exists(dir.resolve("nested.json.w00t.bak")), "JSON backup created");
+        var jIdem = ConfigFormatEditors.editJson(jsonFile, "nested.json", root ->
+                ConfigFormatEditors.setPathBoolIfPresent(root, "outer.inner.flag", true));
+        assertTrue(jIdem.filesChanged() == 0, "JSON editor is idempotent");
+
+        Path json5File = dir.resolve("sample.json5");
+        Files.writeString(json5File, """
+                {
+                  /* header block comment
+                     spanning lines */
+                  "General settings": {
+                    // line comment
+                    "lawfulAllList": true, // trailing comment
+                    unquotedFlag: false,
+                  },
+                  debug: "ON",
+                }
+                """);
+        var j5Res = ConfigFormatEditors.editJson5(json5File, "sample.json5", Map.of(
+                "General settings.lawfulAllList", "false",
+                "General settings.unquotedFlag", "true",
+                "debug", "\"OFF\""
+        ));
+        assertTrue(j5Res.filesChanged() == 1 && j5Res.keysChanged() == 3, "JSON5 edits applied");
+        String j5After = Files.readString(json5File);
+        assertTrue(j5After.contains("/* header block comment")
+                && j5After.contains("// line comment")
+                && j5After.contains("\"lawfulAllList\": false, // trailing comment")
+                && j5After.contains("unquotedFlag: true,")
+                && j5After.contains("debug: \"OFF\","),
+                "JSON5 preserves comments, trailing commas, and unquoted keys");
+        var j5Idem = ConfigFormatEditors.editJson5(json5File, "sample.json5", Map.of(
+                "General settings.lawfulAllList", "false",
+                "General settings.unquotedFlag", "true",
+                "debug", "\"OFF\""
+        ));
+        assertTrue(j5Idem.filesChanged() == 0, "JSON5 editor is idempotent");
+
+        Path tomlFile = dir.resolve("sample.toml");
+        Files.writeString(tomlFile, """
+                # top comment
+                topFlag = false
+                ["Camera Shake"]
+                enabled = true # inline comment
+                [a.b]
+                mode = "HIGH"
+                """);
+        var tomlRes = ConfigFormatEditors.editToml(tomlFile, "sample.toml", Map.of(
+                "", Map.of("topFlag", "true"),
+                "Camera Shake", Map.of("enabled", "false"),
+                "a.b", Map.of("mode", "\"LOW\"")
+        ));
+        assertTrue(tomlRes.filesChanged() == 1 && tomlRes.keysChanged() == 3, "TOML quoted & dotted sections edited");
+        String tomlAfter = Files.readString(tomlFile);
+        assertTrue(tomlAfter.contains("# top comment")
+                && tomlAfter.contains("topFlag = true")
+                && tomlAfter.contains("enabled = false # inline comment")
+                && tomlAfter.contains("mode = \"LOW\""),
+                "TOML preserves comments and formatting");
+
+        Path txtFile = dir.resolve("badopt.txt");
+        Files.writeString(txtFile, "# comment\nenable_lightmap_caching: false\nlog_config: true\n");
+        var txtRes = ConfigFormatEditors.editColonTxt(txtFile, "badopt.txt",
+                Map.of("enable_lightmap_caching", "true", "log_config", "false"), true);
+        assertTrue(txtRes.filesChanged() == 1 && txtRes.keysChanged() == 2, "Colon-TXT edits applied");
+        assertTrue(Files.readString(txtFile).contains("enable_lightmap_caching: true"), "Colon-TXT spacing preserved");
+
+        Path yamlFile = dir.resolve("sample.yml");
+        Files.writeString(yamlFile, "general:\n  debug: true # keep comment\n");
+        var yamlRes = ConfigFormatEditors.editYaml(yamlFile, "sample.yml", Map.of("general.debug", "false"));
+        assertTrue(yamlRes.filesChanged() == 1 && Files.readString(yamlFile).contains("  debug: false # keep comment"),
+                "YAML indentation & comment preserved");
+    }
+
+    private static void testExpandedModTweakSuite() throws Exception {
+        Path dir = Files.createTempDirectory("argonium-expanded-tuner");
+
+        Files.writeString(dir.resolve("sodium-extra-options.json"), """
+                {
+                  "particle_settings": { "rain_splash": true },
+                  "render_settings": { "limit_beacon_beam_height": false },
+                  "extra_settings": { "steady_debug_hud": false, "steady_debug_hud_refresh_interval": 1, "use_adaptive_sync": false }
+                }
+                """);
+        Files.writeString(dir.resolve("DistantHorizons.toml"), """
+                [client.advanced.multiThreading]
+                numberOfThreads = 1
+                runTimeRatio = 1.0
+                [client.advanced.graphics.culling]
+                disableFrustumCulling = true
+                disableDirectionalCulling = true
+                """);
+        Files.writeString(dir.resolve("bobby.conf"), "no-block-entities=false\nunload-delay-secs=120\ntaint-fake-chunks=true\n");
+        Files.writeString(dir.resolve("voxy-config.json"), """
+                { "service_threads": 1, "dont_use_sodium_builder_threads": true }
+                """);
+        Files.writeString(dir.resolve("badoptimizations.txt"), """
+                enable_lightmap_caching: false
+                enable_entity_renderer_caching: false
+                log_config: true
+                """);
+        Files.writeString(dir.resolve("scalablelux.properties"), "parallelism=-1\n");
+        Files.writeString(dir.resolve("threadtweak.json"), """
+                { "threadCount": { "bootstrap": 2, "main": 16 }, "threadPriority": { "game": 5, "main": 5, "io": 5, "integratedServer": 5 } }
+                """);
+        Files.writeString(dir.resolve("ixeris.toml"), """
+                allowBusyWaitInFramerateLimiter = false
+                flexibleThreading = false
+                fullyBlockingMode = true
+                logPollingCalls = true
+                [bufferedRawInput]
+                mouse = false
+                """);
+        Files.writeString(dir.resolve("stfu.json5"), """
+                {
+                  disableSplash: false,
+                  disableWidgetFade: false,
+                  renderThreadPriority: 5,
+                  serverThreadPriority: 5,
+                  ioThreadPriority: 5
+                }
+                """);
+        Files.createDirectories(dir.resolve("asyncparticles"));
+        Files.writeString(dir.resolve("asyncparticles").resolve("asyncparticles.json"), """
+                {
+                  "particle": { "particleLimit": 16384, "cleanupStrategy": "NONE", "particleLightCache": false },
+                  "tick": { "tickWeatherAsync": false },
+                  "rendering": { "gpuAcceleration": false }
+                }
+                """);
+        Files.createDirectories(dir.resolve("particlerain"));
+        Files.writeString(dir.resolve("particlerain").resolve("config.json"), """
+                { "perf": { "particleAmount": 2000, "particleDistance": 24, "surfaceRange": 120 } }
+                """);
+        Files.writeString(dir.resolve("lambdynlights.toml"), """
+                mode = "fancy"
+                chunk_rebuild_scheduler = "immediate"
+                [adaptive_ticking]
+                slow = 2
+                slower = 4
+                background_sleep = false
+                """);
+        Files.writeString(dir.resolve("betterclouds-v1.json"), """
+                { "usePersistentBuffers": false, "useFrustumCulling": false, "chunkSize": 32, "samplingScale": 1.0 }
+                """);
+        Files.createDirectories(dir.resolve("sound_physics_remastered"));
+        Files.writeString(dir.resolve("sound_physics_remastered").resolve("soundphysics.properties"),
+                "evaluate_ambient_sounds=true\nenvironment_evaluation_ray_count=32\nmax_occlusion_rays=16\n");
+        Files.writeString(dir.resolve("SoundPhysicsPerfected.json5"), """
+                {
+                  raysCast: 200,
+                  debug: "ON",
+                  disableFXOnUI: false
+                }
+                """);
+        Files.createDirectories(dir.resolve("dsurround"));
+        Files.writeString(dir.resolve("dsurround").resolve("dsurround.json"), """
+                {
+                  "soundSystem": { "enableSoundPruning": false, "cullInterval": 20 },
+                  "enhancedSounds": { "reverbRays": 32, "reverbRayTraceDistance": 128 },
+                  "soundOptions": { "logStacktraceWhenDiscarding": true }
+                }
+                """);
+        Files.createDirectories(dir.resolve("presencefootsteps"));
+        Files.writeString(dir.resolve("presencefootsteps").resolve("userconfig.json"), """
+                {
+                  "debug": {
+                    "visualiser": true
+                  },
+                  "performance": {
+                    "maxSteppingEntities": 50
+                  }
+                }
+                """);
+        Files.writeString(dir.resolve("xaerominimap.txt"), "debugEntityIcons:true\nradarHideInvisibleEntities:false\n");
+        Files.writeString(dir.resolve("modmenu.json"), "{ \"update_checker\": true, \"button_update_badge\": true }\n");
+        Files.writeString(dir.resolve("betterf3.json"), "{ \"general\": { \"animations\": true, \"always_show_profiler\": true } }\n");
+        Files.writeString(dir.resolve("vmp.properties"), "use_async_logging=false\nshow_async_loading_messages=true\n");
+        Files.writeString(dir.resolve("immersive_optimization.json"), """
+                { "enableEntities": false, "stressedThreshold": 60, "entities": { "minecraft:ender_pearl": true } }
+                """);
+        Files.writeString(dir.resolve("lazy-ai.json"), """
+                { "AIOptimizationType": "Static", "DistanceScaling": "Low", "EnableVanillaMobTicking": true }
+                """);
+        Files.writeString(dir.resolve("skinlayers.json"), "{ \"renderDistanceLOD\": 16, \"fastRender\": false }\n");
+        Files.writeString(dir.resolve("waveycapes.json"), "{ \"capeStyle\": \"SMOOTH\", \"capeMovement\": \"BASIC_SIMULATION_3D\" }\n");
+        Files.writeString(dir.resolve("easymagic-client.toml"), "render_enchanting_table_contents = \"FLOATING\"\n");
+        Files.createDirectories(dir.resolve("bettercombat"));
+        Files.writeString(dir.resolve("bettercombat").resolve("client.json5"), """
+                {
+                  "isDebugOBBEnabled": true,
+                  "isShowingWeaponTrails": true
+                }
+                """);
+        Files.writeString(dir.resolve("flow.config.json"), "{ \"disableBgBlur\": false, \"disableCrossInventoryAnimations\": false }\n");
+        Files.writeString(dir.resolve("notloaded.json"), "{ \"flag\": false }\n");
+
+        Set<String> loaded = Set.of(
+                "sodium-extra", "distanthorizons", "bobby", "voxy",
+                "badoptimizations", "scalablelux", "threadtweak", "ixeris", "stfu",
+                "asyncparticles", "particlerain", "lambdynlights", "betterclouds",
+                "sound_physics_remastered", "soundphysicsperfected", "dsurround", "presencefootsteps",
+                "xaerominimap", "modmenu", "betterf3", "vmp", "immersive_optimization", "lazy-ai",
+                "skinlayers3d", "waveycapes", "easymagic", "bettercombat", "flow"
+        );
+
+        var perfReport = CompanionConfigTuner.tuneAll(dir, W00tProfile.PERFORMANCE, 16, loaded::contains);
+        assertTrue(perfReport.modsScanned() == 28 && perfReport.filesChanged() == 28 && perfReport.keysChanged() > 50,
+                "all 28 expanded companion configs tuned on PERFORMANCE (got " + perfReport.filesChanged() + " files, " + perfReport.keysChanged() + " keys)");
+        assertTrue(Files.readString(dir.resolve("DistantHorizons.toml")).contains("numberOfThreads = 4"),
+                "Distant Horizons threads scaled for 16-thread CPU");
+        assertTrue(Files.readString(dir.resolve("scalablelux.properties")).contains("parallelism=4"),
+                "ScalableLux threads coordinated to 4");
+        assertTrue(Files.readString(dir.resolve("lambdynlights.toml")).contains("mode = \"fastest\""),
+                "LambDynamicLights set to fastest in PERFORMANCE");
+        assertTrue(Files.readString(dir.resolve("waveycapes.json")).contains("\"capeStyle\": \"BLOCKY\""),
+                "WaveyCapes set to BLOCKY in PERFORMANCE");
+        assertTrue(Files.readString(dir.resolve("easymagic-client.toml")).contains("\"NONE\""),
+                "EasyMagic set to NONE in PERFORMANCE");
+        assertTrue(Files.readString(dir.resolve("bettercombat").resolve("client.json5")).contains("\"isDebugOBBEnabled\": false"),
+                "BetterCombat debug OBB disabled");
+        assertTrue(Files.readString(dir.resolve("immersive_optimization.json")).contains("\"minecraft:ender_pearl\": false"),
+                "Immersive Optimization ender_pearl excluded for prediction parity");
+        assertTrue(Files.readString(dir.resolve("notloaded.json")).contains("\"flag\": false")
+                && !Files.exists(dir.resolve("notloaded.json.w00t.bak")),
+                "unloaded mod untouched");
+
+        var perfIdem = CompanionConfigTuner.tuneAll(dir, W00tProfile.PERFORMANCE, 16, loaded::contains);
+        assertTrue(perfIdem.filesChanged() == 0 && perfIdem.keysChanged() == 0,
+                "expanded mod tuning is 100% idempotent");
+
+        var safeReport = CompanionConfigTuner.tuneAll(dir, W00tProfile.ULTRA_SAFE, 16, loaded::contains);
+        assertTrue(safeReport.filesChanged() >= 15,
+                "ULTRA_SAFE restores visual/particle/animation settings across companion mods");
+        assertTrue(Files.readString(dir.resolve("lambdynlights.toml")).contains("mode = \"fancy\""),
+                "ULTRA_SAFE restores fancy LambDynamicLights");
+        assertTrue(Files.readString(dir.resolve("waveycapes.json")).contains("\"capeStyle\": \"SMOOTH\""),
+                "ULTRA_SAFE restores SMOOTH WaveyCapes");
+        assertTrue(Files.readString(dir.resolve("easymagic-client.toml")).contains("\"FLOATING\""),
+                "ULTRA_SAFE restores FLOATING EasyMagic");
+        assertTrue(Files.readString(dir.resolve("badoptimizations.txt")).contains("enable_lightmap_caching: true"),
+                "ULTRA_SAFE keeps lossless BadOptimizations caches enabled");
     }
 
     private static void assertTrue(boolean cond, String msg) {

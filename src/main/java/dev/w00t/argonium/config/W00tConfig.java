@@ -83,7 +83,7 @@ public final class W00tConfig {
             new CategoryOption(
                     "autotune",
                     "Auto-Tune Mod Configs",
-                    "Auto-tune Sodium, C2ME, ModernFix, Xaero, ImmediatelyFast, EntityCulling, MoreCulling, Particle Core & Nexora at preLaunch",
+                    "Auto-tune 135+ popular mods (Sodium, C2ME, ModernFix, Iris, Distant Horizons, BadOptimizations, Xaero, Particle Core, Sound Physics, VMP & more) at preLaunch",
                     c -> c.autoTuneModConfigs,
                     (c, v) -> c.autoTuneModConfigs = v
             )

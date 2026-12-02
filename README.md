@@ -2,7 +2,7 @@
 
 <div align="center">
   <a href="https://github.com/w0otdev/Argonium">
-    <img src="https://raw.githubusercontent.com/w0otdev/Argonium/main/src/client/resources/assets/argonium/icon.png" alt="Argonium Icon" width="200" height="200">
+    <img src="src/client/resources/assets/argonium/icon.png" alt="Argonium Icon" width="200" height="200">
   </a>
 
   <h1 align="center">Argonium</h1>

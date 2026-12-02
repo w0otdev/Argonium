@@ -18,6 +18,8 @@ import dev.w00t.argonium.client.util.WorldJoinWarmup;
 import dev.w00t.argonium.config.CompanionConfigTuner;
 import dev.w00t.argonium.config.W00tConfig;
 import dev.w00t.argonium.config.W00tProfile;
+import dev.w00t.argonium.config.tuner.ModCategory;
+import dev.w00t.argonium.config.tuner.ModTweakCatalog;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
@@ -95,6 +97,33 @@ public final class W00tClientMod implements ClientModInitializer {
                                         "[Argonium] " + report.formatShort() + " (restart if modified)"));
                                 return 1;
                             }))
+                    .then(ClientCommands.literal("mods")
+                            .executes(ctx -> {
+                                ctx.getSource().sendFeedback(Component.literal(
+                                        ModTweakCatalog.formatModListSummary(W00tCompat::isLoaded, null)));
+                                return 1;
+                            })
+                            .then(ClientCommands.argument("category", StringArgumentType.word())
+                                    .suggests((ctx, builder) -> {
+                                        builder.suggest("all");
+                                        for (ModCategory cat : ModCategory.values()) {
+                                            builder.suggest(cat.key());
+                                        }
+                                        return builder.buildFuture();
+                                    })
+                                    .executes(ctx -> {
+                                        String raw = StringArgumentType.getString(ctx, "category");
+                                        ModCategory cat = "all".equalsIgnoreCase(raw) ? null : ModCategory.parse(raw);
+                                        if (!"all".equalsIgnoreCase(raw) && cat == null) {
+                                            ctx.getSource().sendError(Component.literal(
+                                                    "[Argonium] Unknown category: " + raw
+                                                            + " (use all, engine, cpu, particles, visuals, audio, hud, world, qol)"));
+                                            return 0;
+                                        }
+                                        ctx.getSource().sendFeedback(Component.literal(
+                                                ModTweakCatalog.formatModListSummary(W00tCompat::isLoaded, cat)));
+                                        return 1;
+                                    })))
                     .then(ClientCommands.literal("config")
                             .executes(ctx -> {
                                 Minecraft mc = Minecraft.getInstance();

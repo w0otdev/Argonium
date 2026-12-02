@@ -5,6 +5,8 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import dev.w00t.argonium.config.CompanionConfigTuner;
 import dev.w00t.argonium.config.W00tConfig;
 import dev.w00t.argonium.config.W00tProfile;
+import dev.w00t.argonium.config.tuner.ModCategory;
+import dev.w00t.argonium.config.tuner.ModTweakCatalog;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.minecraft.commands.Commands;
@@ -58,6 +60,33 @@ public final class W00tMod implements ModInitializer {
                                         "[Argonium] " + report.formatShort() + " (restart if modified)"), false);
                                 return 1;
                             }))
+                    .then(Commands.literal("mods")
+                            .executes(ctx -> {
+                                ctx.getSource().sendSuccess(() -> Component.literal(
+                                        ModTweakCatalog.formatModListSummary(W00tCompat::isLoaded, null)), false);
+                                return 1;
+                            })
+                            .then(Commands.argument("category", StringArgumentType.word())
+                                    .suggests((ctx, builder) -> {
+                                        builder.suggest("all");
+                                        for (ModCategory cat : ModCategory.values()) {
+                                            builder.suggest(cat.key());
+                                        }
+                                        return builder.buildFuture();
+                                    })
+                                    .executes(ctx -> {
+                                        String raw = StringArgumentType.getString(ctx, "category");
+                                        ModCategory cat = "all".equalsIgnoreCase(raw) ? null : ModCategory.parse(raw);
+                                        if (!"all".equalsIgnoreCase(raw) && cat == null) {
+                                            ctx.getSource().sendFailure(Component.literal(
+                                                    "[Argonium] Unknown category: " + raw
+                                                            + " (use all, engine, cpu, particles, visuals, audio, hud, world, qol)"));
+                                            return 0;
+                                        }
+                                        ctx.getSource().sendSuccess(() -> Component.literal(
+                                                ModTweakCatalog.formatModListSummary(W00tCompat::isLoaded, cat)), false);
+                                        return 1;
+                                    })))
                     .then(Commands.literal("profile")
                             .then(Commands.argument("preset", StringArgumentType.word())
                                     .suggests((ctx, builder) -> {
