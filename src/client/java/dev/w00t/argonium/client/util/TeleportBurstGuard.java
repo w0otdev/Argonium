@@ -9,6 +9,7 @@ package dev.w00t.argonium.client.util;
 public final class TeleportBurstGuard {
     public static final double MIN_TELEPORT_DISTANCE = 12.0;
     public static final long BURST_DURATION_NS = 1_500_000_000L;
+    public static final long DIMENSION_BURST_DURATION_NS = 4_000_000_000L;
     public static final long INITIAL_QUIET_NS = 800_000_000L;
 
     private static volatile long burstStartNs;
@@ -26,6 +27,15 @@ public final class TeleportBurstGuard {
         }
         burstStartNs = nowNs;
         burstUntilNs = nowNs + BURST_DURATION_NS;
+    }
+
+    public static void onDimensionArrival() {
+        onDimensionArrival(System.nanoTime());
+    }
+
+    public static void onDimensionArrival(long nowNs) {
+        burstStartNs = nowNs;
+        burstUntilNs = nowNs + DIMENSION_BURST_DURATION_NS;
     }
 
     public static void onWorldChange() {

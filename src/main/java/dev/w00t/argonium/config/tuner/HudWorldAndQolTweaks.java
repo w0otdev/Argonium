@@ -7,6 +7,13 @@ import java.util.Map;
 import static dev.w00t.argonium.config.tuner.ConfigFormatEditors.*;
 
 final class HudWorldAndQolTweaks {
+    private static final List<String> IMMERSIVE_OPT_ANIMATED_BLOCK_ENTITIES = List.of(
+            "minecraft:chest",
+            "minecraft:trapped_chest",
+            "minecraft:ender_chest",
+            "minecraft:shulker_box"
+    );
+
     private HudWorldAndQolTweaks() {}
 
     static List<ModTweakSpec> specs() {
@@ -207,7 +214,7 @@ final class HudWorldAndQolTweaks {
                         ), null, "=")),
 
                 world("immersive_optimization", List.of("immersive_optimization"), "Immersive Optimization",
-                        "Enables entity/BE distance, tracking & viewport culling while keeping ender pearls unthrottled",
+                        "Enables entity/BE distance, tracking & viewport culling while keeping ender pearls and animated chests/shulker boxes unthrottled",
                         (dir, ctx) -> editJson(dir.resolve("immersive_optimization.json"), "immersive_optimization.json", root -> {
                             int c = 0;
                             c += setBoolIfPresent(root, "enableEntities", true);
@@ -218,6 +225,12 @@ final class HudWorldAndQolTweaks {
                             c += setIntIfPresent(root, "stressedThreshold", ctx.pickInt(35, 45, 50));
                             c += setIntIfPresent(root, "blocksPerLevel", ctx.pickInt(48, 64, 96));
                             c += setPathBoolIfPresent(root, "entities.minecraft:ender_pearl", false);
+                            var blockEntities = resolveObject(root, "blockEntities");
+                            if (blockEntities != null) {
+                                for (String beId : IMMERSIVE_OPT_ANIMATED_BLOCK_ENTITIES) {
+                                    c += setBoolOrAdd(blockEntities, beId, false);
+                                }
+                            }
                             return c;
                         })),
 

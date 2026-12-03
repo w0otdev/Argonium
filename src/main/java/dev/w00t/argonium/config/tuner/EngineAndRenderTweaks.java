@@ -41,7 +41,13 @@ final class EngineAndRenderTweaks {
                             JsonObject perf = perfElem.getAsJsonObject();
                             int c = 0;
                             c += setIntOrAdd(perf, "chunk_builder_threads", ctx.budget().sodiumThreads());
-                            c += setStringOrAdd(perf, "chunk_build_defer_mode", "ALWAYS");
+                            boolean hasBakedBlockEntityMod = ctx.isModLoaded("obe")
+                                    || ctx.isModLoaded("enhancedblockentities")
+                                    || ctx.isModLoaded("betterblockentities");
+                            String deferMode = hasBakedBlockEntityMod
+                                    ? "ZERO_FRAMES"
+                                    : ctx.pick("ALWAYS", "ALWAYS", "ZERO_FRAMES");
+                            c += setStringOrAdd(perf, "chunk_build_defer_mode", deferMode);
                             c += setBoolIfPresent(perf, "use_block_face_culling", true);
                             c += setBoolIfPresent(perf, "use_fog_occlusion", true);
                             c += setBoolIfPresent(perf, "use_entity_culling", true);

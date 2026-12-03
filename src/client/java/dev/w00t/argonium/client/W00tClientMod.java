@@ -10,6 +10,7 @@ import dev.w00t.argonium.client.util.ClientAnchorPredictor;
 import dev.w00t.argonium.client.util.ClientCushionPredictor;
 import dev.w00t.argonium.client.util.ClientProjectilePredictor;
 import dev.w00t.argonium.client.util.ClientSoundDedup;
+import dev.w00t.argonium.client.util.DimensionTransitionEffect;
 import dev.w00t.argonium.client.util.HudCacheState;
 import dev.w00t.argonium.client.util.RenderLightCache;
 import dev.w00t.argonium.client.util.TeleportBurstGuard;
@@ -57,6 +58,7 @@ public final class W00tClientMod implements ClientModInitializer {
             ClientCushionPredictor.clear();
             ClientAnchorPredictor.clear();
             ClientSoundDedup.clear();
+            DimensionTransitionEffect.onWorldDisconnect();
             RenderLightCache.clearAll();
         });
 
@@ -152,6 +154,61 @@ public final class W00tClientMod implements ClientModInitializer {
                                                 "[Argonium] Smooth Teleport Camera = OFF"));
                                         return 1;
                                     })))
+                    .then(ClientCommands.literal("dimfx")
+                            .executes(ctx -> {
+                                ctx.getSource().sendFeedback(Component.literal(
+                                        "[Argonium] Dimension Transition FX = "
+                                                + (DimensionTransitionEffect.isEnabled() ? "ON" : "OFF")
+                                                + " (use /argonium-client dimfx on|off|test [overworld|nether|end|custom])"));
+                                return 1;
+                            })
+                            .then(ClientCommands.literal("on")
+                                    .executes(ctx -> {
+                                        DimensionTransitionEffect.setEnabled(true);
+                                        ctx.getSource().sendFeedback(Component.literal(
+                                                "[Argonium] Dimension Transition FX = ON"));
+                                        return 1;
+                                    }))
+                            .then(ClientCommands.literal("off")
+                                    .executes(ctx -> {
+                                        DimensionTransitionEffect.setEnabled(false);
+                                        ctx.getSource().sendFeedback(Component.literal(
+                                                "[Argonium] Dimension Transition FX = OFF"));
+                                        return 1;
+                                    }))
+                            .then(ClientCommands.literal("test")
+                                    .executes(ctx -> {
+                                        Minecraft mc = Minecraft.getInstance();
+                                        String dimId = mc != null && mc.level != null
+                                                ? mc.level.dimension().identifier().toString()
+                                                : "minecraft:overworld";
+                                        DimensionTransitionEffect.Theme theme = DimensionTransitionEffect.Theme.fromDimensionId(dimId);
+                                        DimensionTransitionEffect.triggerPreview(theme);
+                                        ctx.getSource().sendFeedback(Component.literal(
+                                                "[Argonium] Previewing dimension transition FX (" + theme.name() + ")"));
+                                        return 1;
+                                    })
+                                    .then(ClientCommands.argument("theme", StringArgumentType.word())
+                                            .suggests((ctx, builder) -> {
+                                                builder.suggest("overworld");
+                                                builder.suggest("nether");
+                                                builder.suggest("end");
+                                                builder.suggest("custom");
+                                                return builder.buildFuture();
+                                            })
+                                            .executes(ctx -> {
+                                                String raw = StringArgumentType.getString(ctx, "theme");
+                                                DimensionTransitionEffect.Theme theme = DimensionTransitionEffect.Theme.parse(raw);
+                                                if (theme == null) {
+                                                    ctx.getSource().sendError(Component.literal(
+                                                            "[Argonium] Unknown theme: " + raw + " (use overworld, nether, end, custom)"));
+                                                    return 0;
+                                                }
+                                                DimensionTransitionEffect.triggerPreview(theme);
+                                                ctx.getSource().sendFeedback(Component.literal(
+                                                        "[Argonium] Previewing dimension transition FX (" + theme.name() + ")"));
+                                                return 1;
+                                            }))))
                     .then(ClientCommands.literal("profile")
                             .then(ClientCommands.argument("preset", StringArgumentType.word())
                                     .suggests((ctx, builder) -> {

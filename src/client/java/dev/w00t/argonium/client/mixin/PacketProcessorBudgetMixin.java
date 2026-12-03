@@ -2,6 +2,7 @@ package dev.w00t.argonium.client.mixin;
 
 import dev.w00t.argonium.W00tStats;
 import dev.w00t.argonium.client.util.PacketDrainBudget;
+import dev.w00t.argonium.client.util.TeleportBurstGuard;
 import dev.w00t.argonium.config.W00tConfig;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.PacketProcessor;
@@ -61,7 +62,8 @@ public abstract class PacketProcessorBudgetMixin {
             this.w00t$budgetNs = PacketDrainBudget.budgetNs(
                     cfg.profile(),
                     this.packetsToBeHandled.size(),
-                    this.w00t$consecutiveDeferrals
+                    this.w00t$consecutiveDeferrals,
+                    TeleportBurstGuard.isActive()
             );
         } else {
             this.w00t$consecutiveDeferrals = 0;

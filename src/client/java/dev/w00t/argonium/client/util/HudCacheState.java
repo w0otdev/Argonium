@@ -43,7 +43,10 @@ public final class HudCacheState {
             boolean statePrepared,
             int refreshHz
     ) {
-        if (hasScreen || hasOverlay || hudHidden || mc.level == null || mc.player == null || isFlowInTransition()) {
+        if (hasScreen || hasOverlay || hudHidden || mc.level == null || mc.player == null
+                || isFlowInTransition()
+                || DimensionTransitionEffect.isVisualActive()
+                || DimensionTransitionEffect.isPendingArrival()) {
             preserveAfterRender = false;
             reusingCachedFrame = false;
             return false;

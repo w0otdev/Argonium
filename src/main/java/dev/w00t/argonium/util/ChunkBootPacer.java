@@ -10,6 +10,9 @@ public final class ChunkBootPacer {
     public static final int LOCAL_WARMUP_BATCH_CAP = 24;
     public static final int LOCAL_STEADY_BATCH_CAP = 4;
     public static final int LOCAL_WARMUP_BATCHES = 10;
+    public static final int DIMENSION_WARMUP_BATCHES = 2;
+    public static final float DIMENSION_INITIAL_DESIRED_CHUNKS = 8.0f;
+    public static final int DIMENSION_INITIAL_MAX_UNACKED = 2;
     /**
      * Steady-state floor per batch on a local connection. Low enough that the
      * client's own frame-time feedback decides the rate, high enough that a

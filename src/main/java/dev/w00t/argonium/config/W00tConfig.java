@@ -160,6 +160,10 @@ public final class W00tConfig {
         return clientRendering;
     }
 
+    public boolean isDimensionTransitionFxEnabled() {
+        return clientRendering && !profile().strictVanillaParity;
+    }
+
     public boolean isRecipeOptEnabled() {
         return serverOptimizations;
     }

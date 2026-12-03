@@ -22,6 +22,7 @@ import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.entity.DecoratedPotBlockEntity;
 import net.minecraft.world.level.block.entity.EnchantingTableBlockEntity;
 import net.minecraft.world.level.block.entity.EnderChestBlockEntity;
+import net.minecraft.world.level.block.entity.LidBlockEntity;
 import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
 import net.minecraft.world.level.block.entity.SkullBlockEntity;
@@ -77,6 +78,12 @@ public abstract class BlockEntityRenderDispatcherMixin {
                 || blockEntity instanceof DecoratedPotBlockEntity
                 || blockEntity instanceof SkullBlockEntity);
         if (!storage && !decor) {
+            return;
+        }
+        if (blockEntity instanceof LidBlockEntity lid && lid.getOpenNess(0.5f) > 0.0f) {
+            return;
+        }
+        if (blockEntity instanceof ShulkerBoxBlockEntity shulker && shulker.getProgress(0.5f) > 0.0f) {
             return;
         }
 

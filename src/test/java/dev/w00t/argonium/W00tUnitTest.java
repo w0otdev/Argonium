@@ -8,6 +8,7 @@ import dev.w00t.argonium.client.util.AudioCullingHelper;
 import dev.w00t.argonium.client.util.BlockEntityRenderBudget;
 import dev.w00t.argonium.client.util.ClientSoundDedup;
 import dev.w00t.argonium.client.util.CushionPredictionState;
+import dev.w00t.argonium.client.util.DimensionTransitionEffect;
 import dev.w00t.argonium.client.util.EntityRenderBudget;
 import dev.w00t.argonium.client.util.FogBoundsSanitizer;
 import dev.w00t.argonium.client.util.FontWidthCache;
@@ -83,7 +84,8 @@ public final class W00tUnitTest {
         testModTweakCatalogIntegrity();
         testConfigFormatEditors();
         testExpandedModTweakSuite();
-        System.out.println("[Argonium] All 28 unit test suites PASSED.");
+        testDimensionTransitionAndAntiStutter();
+        System.out.println("[Argonium] All 29 unit test suites PASSED.");
     }
 
     private static void testConfigAndProfileRoundTrip() throws Exception {
@@ -347,6 +349,11 @@ public final class W00tUnitTest {
         WorldJoinWarmup.onWorldJoin(t0);
         WorldJoinWarmup.onWorldDisconnect();
         assertTrue(!WorldJoinWarmup.isWarmingUp(t0 + 1_000_000L), "warmup cleared immediately on disconnect");
+
+        WorldJoinWarmup.onDimensionSwitch(t0);
+        assertTrue(WorldJoinWarmup.isWarmingUp(t0 + 400_000_000L), "dimension switch warmup active inside 800ms");
+        assertTrue(!WorldJoinWarmup.isWarmingUp(t0 + WorldJoinWarmup.DIMENSION_WARMUP_DURATION_NS),
+                "dimension switch warmup expires at 800ms");
     }
 
     private static void testCompanionConfigTuner() throws Exception {
@@ -1187,6 +1194,14 @@ public final class W00tUnitTest {
                 "backlog >= 256 escalates packet drain budget to 8 ms");
         assertTrue(PacketDrainBudget.budgetNs(W00tProfile.PERFORMANCE, 512, 0) == 14_000_000L,
                 "backlog >= 512 escalates packet drain budget to 14 ms");
+        assertTrue(PacketDrainBudget.budgetNs(W00tProfile.PERFORMANCE, 32, 0, true) == 3_000_000L,
+                "burst mode PERFORMANCE packet drain base budget is 3 ms");
+        assertTrue(PacketDrainBudget.budgetNs(W00tProfile.BALANCED, 32, 0, true) == 4_500_000L,
+                "burst mode BALANCED packet drain base budget is 4.5 ms");
+        assertTrue(PacketDrainBudget.budgetNs(W00tProfile.ULTRA_SAFE, 32, 0, true) == 8_000_000L,
+                "burst mode ULTRA_SAFE packet drain base budget is 8 ms");
+        assertTrue(PacketDrainBudget.budgetNs(W00tProfile.PERFORMANCE, 1536, 0, true) == 7_000_000L,
+                "burst mode large backlog caps escalation at 7 ms");
         assertTrue(PacketDrainBudget.budgetNs(W00tProfile.PERFORMANCE, 10, 4) == 8_000_000L,
                 "4 consecutive deferrals escalate packet drain budget to 8 ms");
         assertTrue(PacketDrainBudget.budgetNs(W00tProfile.PERFORMANCE, 10, 8) == 14_000_000L,
@@ -1443,7 +1458,7 @@ public final class W00tUnitTest {
         Files.writeString(dir.resolve("betterf3.json"), "{ \"general\": { \"animations\": true, \"always_show_profiler\": true } }\n");
         Files.writeString(dir.resolve("vmp.properties"), "use_async_logging=false\nshow_async_loading_messages=true\n");
         Files.writeString(dir.resolve("immersive_optimization.json"), """
-                { "enableEntities": false, "stressedThreshold": 60, "entities": { "minecraft:ender_pearl": true } }
+                { "enableEntities": false, "stressedThreshold": 60, "entities": { "minecraft:ender_pearl": true }, "blockEntities": { "*": true } }
                 """);
         Files.writeString(dir.resolve("lazy-ai.json"), """
                 { "AIOptimizationType": "Static", "DistanceScaling": "Low", "EnableVanillaMobTicking": true }
@@ -1485,8 +1500,14 @@ public final class W00tUnitTest {
                 "EasyMagic set to NONE in PERFORMANCE");
         assertTrue(Files.readString(dir.resolve("bettercombat").resolve("client.json5")).contains("\"isDebugOBBEnabled\": false"),
                 "BetterCombat debug OBB disabled");
-        assertTrue(Files.readString(dir.resolve("immersive_optimization.json")).contains("\"minecraft:ender_pearl\": false"),
+        String ioAfter = Files.readString(dir.resolve("immersive_optimization.json"));
+        assertTrue(ioAfter.contains("\"minecraft:ender_pearl\": false"),
                 "Immersive Optimization ender_pearl excluded for prediction parity");
+        assertTrue(ioAfter.contains("\"minecraft:chest\": false")
+                        && ioAfter.contains("\"minecraft:trapped_chest\": false")
+                        && ioAfter.contains("\"minecraft:ender_chest\": false")
+                        && ioAfter.contains("\"minecraft:shulker_box\": false"),
+                "Immersive Optimization animated chest/shulker block entities unthrottled");
         assertTrue(Files.readString(dir.resolve("notloaded.json")).contains("\"flag\": false")
                 && !Files.exists(dir.resolve("notloaded.json.w00t.bak")),
                 "unloaded mod untouched");
@@ -1506,6 +1527,135 @@ public final class W00tUnitTest {
                 "ULTRA_SAFE restores FLOATING EasyMagic");
         assertTrue(Files.readString(dir.resolve("badoptimizations.txt")).contains("enable_lightmap_caching: true"),
                 "ULTRA_SAFE keeps lossless BadOptimizations caches enabled");
+
+        Path sodiumDir = Files.createTempDirectory("argonium-sodium-defer-test");
+        Path sodiumOpts = sodiumDir.resolve("sodium-options.json");
+        String sodiumTemplate = """
+                {
+                  "performance": {
+                    "chunk_builder_threads": 2,
+                    "chunk_build_defer_mode": "ONE_FRAME"
+                  }
+                }
+                """;
+        Files.writeString(sodiumOpts, sodiumTemplate);
+        CompanionConfigTuner.tuneAll(sodiumDir, W00tProfile.PERFORMANCE, 16, Set.of("sodium", "obe")::contains);
+        assertTrue(Files.readString(sodiumOpts).contains("\"chunk_build_defer_mode\": \"ZERO_FRAMES\""),
+                "Sodium defer mode uses ZERO_FRAMES when OBE is present");
+
+        Files.writeString(sodiumOpts, sodiumTemplate);
+        CompanionConfigTuner.tuneAll(sodiumDir, W00tProfile.BALANCED, 16, Set.of("sodium", "enhancedblockentities")::contains);
+        assertTrue(Files.readString(sodiumOpts).contains("\"chunk_build_defer_mode\": \"ZERO_FRAMES\""),
+                "Sodium defer mode uses ZERO_FRAMES when EBE is present");
+
+        Files.writeString(sodiumOpts, sodiumTemplate);
+        CompanionConfigTuner.tuneAll(sodiumDir, W00tProfile.PERFORMANCE, 16, Set.of("sodium")::contains);
+        assertTrue(Files.readString(sodiumOpts).contains("\"chunk_build_defer_mode\": \"ALWAYS\""),
+                "Sodium defer mode uses ALWAYS when no baked-BE mod is loaded");
+
+        Files.writeString(sodiumOpts, sodiumTemplate);
+        CompanionConfigTuner.tuneAll(sodiumDir, W00tProfile.ULTRA_SAFE, 16, Set.of("sodium")::contains);
+        assertTrue(Files.readString(sodiumOpts).contains("\"chunk_build_defer_mode\": \"ZERO_FRAMES\""),
+                "Sodium defer mode uses ZERO_FRAMES under ULTRA_SAFE");
+    }
+
+    private static void testDimensionTransitionAndAntiStutter() {
+        DimensionTransitionEffect.onWorldDisconnect();
+        DimensionTransitionEffect.setEnabled(true);
+
+        assertTrue(DimensionTransitionEffect.Theme.fromDimensionId("minecraft:overworld") == DimensionTransitionEffect.Theme.OVERWORLD,
+                "overworld theme resolved");
+        assertTrue(DimensionTransitionEffect.Theme.fromDimensionId("minecraft:the_nether") == DimensionTransitionEffect.Theme.NETHER,
+                "nether theme resolved");
+        assertTrue(DimensionTransitionEffect.Theme.fromDimensionId("minecraft:the_end") == DimensionTransitionEffect.Theme.END,
+                "end theme resolved");
+        assertTrue(DimensionTransitionEffect.Theme.fromDimensionId("aether:the_aether") == DimensionTransitionEffect.Theme.CUSTOM,
+                "modded dimension resolves CUSTOM theme");
+        assertTrue(DimensionTransitionEffect.Theme.parse("nether") == DimensionTransitionEffect.Theme.NETHER,
+                "Theme.parse works");
+
+        long t0 = 50_000_000_000L;
+        DimensionTransitionEffect.onDimensionChange("minecraft:overworld", "minecraft:the_nether", t0);
+        assertTrue(DimensionTransitionEffect.isPendingArrival(t0 + 100_000_000L), "pending arrival active while loading");
+        assertTrue(DimensionTransitionEffect.currentTheme() == DimensionTransitionEffect.Theme.NETHER, "theme switched to NETHER");
+        assertTrue(!DimensionTransitionEffect.isVisualActive(t0 + 100_000_000L), "visual waits until loading screen closes");
+
+        assertTrue(DimensionTransitionEffect.onLoadingScreenClosed(t0 + 300_000_000L), "closing loading screen activates arrival");
+        assertTrue(!DimensionTransitionEffect.isPendingArrival(t0 + 300_000_000L), "pending cleared on close");
+        assertTrue(DimensionTransitionEffect.isVisualActive(t0 + 300_000_000L), "visual active after close");
+        assertTrue(!DimensionTransitionEffect.onLoadingScreenClosed(t0 + 301_000_000L), "second close is a no-op");
+
+        float pStart = DimensionTransitionEffect.progress(t0 + 300_000_000L);
+        assertTrue(pStart == 0.0f, "progress starts at 0");
+        assertTrue(DimensionTransitionEffect.flashAlpha(0.0f) > 0.7f, "flash peaks at start");
+        assertTrue(DimensionTransitionEffect.flashAlpha(0.4f) == 0.0f, "flash finishes before half duration");
+        assertTrue(DimensionTransitionEffect.vignetteAlpha(0.0f) > 0.9f && DimensionTransitionEffect.vignetteAlpha(0.95f) > 0.0f,
+                "vignette decays across arrival");
+        assertTrue(DimensionTransitionEffect.vortexAlpha(0.08f) > DimensionTransitionEffect.vortexAlpha(0.75f),
+                "vortex peaks early then fades");
+        assertTrue(DimensionTransitionEffect.veilAlpha(0.0f) > 0.7f && DimensionTransitionEffect.veilAlpha(0.70f) == 0.0f,
+                "veil fades smoothly");
+        assertTrue((DimensionTransitionEffect.additiveRgb(1.0f, 1.0f, 0.5f, 0.25f) & 0xFF000000) == 0xFF000000,
+                "additiveRgb preserves opaque alpha for additive blending");
+
+        long arriveNs = t0 + 300_000_000L;
+        float fovStart = DimensionTransitionEffect.applyFovWarp(90.0f, 1.0, arriveNs);
+        assertTrue(Math.abs(fovStart - (90.0f + DimensionTransitionEffect.Theme.NETHER.maxFovDeg)) < 0.01f,
+                "NETHER FOV warp adds +24 deg at t=0");
+        float fovUndershoot = DimensionTransitionEffect.applyFovWarp(90.0f, 1.0,
+                arriveNs + Math.round(DimensionTransitionEffect.Theme.NETHER.fovDurationNs * 0.78));
+        assertTrue(fovUndershoot < 90.0f && fovUndershoot >= 86.5f,
+                "elastic FOV shockwave gently undershoots before settling");
+        float fovClamped = DimensionTransitionEffect.applyFovWarp(130.0f, 1.0, arriveNs);
+        assertTrue(fovClamped <= DimensionTransitionEffect.MAX_TOTAL_FOV_DEG, "FOV warp clamped at max total FOV");
+        assertTrue(DimensionTransitionEffect.applyFovWarp(90.0f, 0.0, arriveNs) == 90.0f,
+                "fovEffectScale=0 disables FOV warp");
+
+        float rollStart = DimensionTransitionEffect.computeCameraRollRad(arriveNs, 1.0);
+        assertTrue(Math.abs(rollStart) > 0.04f, "camera roll active at arrival");
+        assertTrue(DimensionTransitionEffect.computeCameraRollRad(arriveNs, 0.0) == 0.0f,
+                "screenEffectScale=0 disables camera roll");
+        assertTrue(DimensionTransitionEffect.computeCameraRollRad(arriveNs + DimensionTransitionEffect.ROLL_DURATION_NS, 1.0) == 0.0f,
+                "camera roll expires after ROLL_DURATION_NS");
+
+        assertTrue(DimensionTransitionEffect.consumeParticleBurstWave(arriveNs) == 0,
+                "particle wave 1 waits past initial chunk arrival frame");
+        assertTrue(DimensionTransitionEffect.consumeParticleBurstWave(arriveNs + DimensionTransitionEffect.PARTICLE_WAVE1_DELAY_NS) == 1,
+                "particle wave 1 fires after initial delay");
+        assertTrue(DimensionTransitionEffect.consumeParticleBurstWave(arriveNs + 150_000_000L) == 0,
+                "particle wave 2 waits for delay");
+        assertTrue(DimensionTransitionEffect.consumeParticleBurstWave(arriveNs + DimensionTransitionEffect.PARTICLE_WAVE2_DELAY_NS) == 2,
+                "particle wave 2 fires after delay");
+        assertTrue(DimensionTransitionEffect.consumeParticleBurstWave(arriveNs + 400_000_000L) == 0,
+                "no extra particle waves after wave 2");
+
+        assertTrue(!DimensionTransitionEffect.isVisualActive(arriveNs + DimensionTransitionEffect.Theme.NETHER.durationNs),
+                "visual expires after NETHER duration");
+
+        DimensionTransitionEffect.onDimensionChange("minecraft:the_nether", "minecraft:the_end", t0);
+        assertTrue(DimensionTransitionEffect.consumePendingArrival(t0 + 10_000_000L),
+                "HUD fallback consumes pending arrival when loading screen was skipped");
+        assertTrue(DimensionTransitionEffect.isVisualActive(t0 + 10_000_000L), "HUD fallback activates END arrival");
+
+        DimensionTransitionEffect.setEnabled(false);
+        DimensionTransitionEffect.onDimensionChange("minecraft:overworld", "minecraft:the_nether", t0);
+        assertTrue(DimensionTransitionEffect.onLoadingScreenClosed(t0 + 5_000_000L),
+                "burst guard arrival signal still fires when visuals disabled");
+        assertTrue(!DimensionTransitionEffect.isVisualActive(t0 + 5_000_000L),
+                "visual remains off when dimfx disabled");
+        DimensionTransitionEffect.setEnabled(true);
+
+        DimensionTransitionEffect.triggerPreview(DimensionTransitionEffect.Theme.END, t0);
+        assertTrue(DimensionTransitionEffect.isVisualActive(t0 + 50_000_000L), "preview activates effect");
+        DimensionTransitionEffect.onWorldDisconnect();
+        assertTrue(!DimensionTransitionEffect.isVisualActive(t0 + 50_000_000L) && !DimensionTransitionEffect.isPendingArrival(t0),
+                "disconnect clears transition state");
+
+        TeleportBurstGuard.onWorldChange();
+        TeleportBurstGuard.onDimensionArrival(t0);
+        assertTrue(TeleportBurstGuard.isActive(t0 + 3_500_000_000L), "dimension arrival burst guard lasts 4.0s");
+        assertTrue(!TeleportBurstGuard.isActive(t0 + TeleportBurstGuard.DIMENSION_BURST_DURATION_NS + 1L),
+                "dimension arrival burst guard expires cleanly");
     }
 
     private static void assertTrue(boolean cond, String msg) {

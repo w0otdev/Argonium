@@ -22,6 +22,8 @@
     "FallingBlockBurstLimiterMixin",
     "FluidTickBurstLimiterMixin",
     "LocalChunkSendPacerMixin",
+    "ServerPlayerDimensionWarmupMixin",
+    "PlayerListDimensionWarmupMixin",
     "ProjectileTrackingRangeMixin",
     "EnderPearlTeleportFxMixin",
     "AbstractArrowAccessor",

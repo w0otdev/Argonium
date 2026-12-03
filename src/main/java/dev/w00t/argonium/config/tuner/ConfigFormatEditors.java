@@ -153,6 +153,19 @@ public final class ConfigFormatEditors {
         return 1;
     }
 
+    public static int setBoolOrAdd(JsonObject obj, String key, boolean desired) {
+        if (obj == null) {
+            return 0;
+        }
+        JsonElement cur = obj.get(key);
+        if (cur != null && cur.isJsonPrimitive() && cur.getAsJsonPrimitive().isBoolean()
+                && cur.getAsBoolean() == desired) {
+            return 0;
+        }
+        obj.addProperty(key, desired);
+        return 1;
+    }
+
     public static int setIntIfPresent(JsonObject obj, String key, int desired) {
         if (obj == null) {
             return 0;
